@@ -1,6 +1,11 @@
-"""Stage 3 (Classification): Triple-Barrier Labeling & Meta-Labeling Risk Filter.
+"""Stage 2B (Supervised Classification): Triple-Barrier Labeling & Meta-Labeling Confidence.
 
-Owner: Member 3 (分类 + 回测与 SHAP)
+Owner: Member 2 (因子工程 + 监督学习)
+
+Evaluates candidate signals with course Chapter 2 metrics:
+- ROC-AUC & PR-AUC
+- Brier Score & Probability Calibration Curve
+- Cost-sensitive Decision Threshold
 """
 
 from typing import Literal
@@ -26,26 +31,26 @@ def apply_triple_barrier(
     Returns DataFrame with columns: `meta_label` (1 if upper barrier hit first else 0),
     `barrier_hit_date` (for Purging/Embargo), and `realized_return`.
     """
-    raise NotImplementedError("TODO (Member B): Implement Triple-Barrier labeling.")
+    raise NotImplementedError("TODO (Member 2): Implement Triple-Barrier labeling.")
 
 
 class MetaLabelingClassifier:
     """Predict probability p in [0, 1] that a candidate signal hits take-profit before stop-loss."""
 
-    def __init__(self, model_type: MetaModelType = "rf", random_state: int = 42):
+    def __init__(self, model_type: MetaModelType = "rf", random_state: int = 42) -> None:
         self.model_type = model_type
         self.random_state = random_state
         self.model = None
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "MetaLabelingClassifier":
         """Fit calibrated classifier (LogisticRegression / RandomForest / SVC)."""
-        raise NotImplementedError("TODO (Member B): Fit Meta-Labeling classifier.")
+        raise NotImplementedError("TODO (Member 2): Fit Meta-Labeling classifier.")
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         """Return positive-class win probability p in [0, 1]."""
-        raise NotImplementedError("TODO (Member B): Predict take-profit probability.")
+        raise NotImplementedError("TODO (Member 2): Predict take-profit probability.")
 
     @staticmethod
     def evaluate(y_true: np.ndarray, y_prob: np.ndarray) -> dict[str, float]:
-        """Compute PR-AUC and Brier Score (probability calibration quality)."""
-        raise NotImplementedError("TODO (Member B): Compute PR-AUC and Brier Score.")
+        """Compute PR-AUC, ROC-AUC, Brier Score, and calibration curve bins."""
+        raise NotImplementedError("TODO (Member 2): Compute PR-AUC, ROC-AUC, and Brier Score.")

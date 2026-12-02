@@ -6,16 +6,14 @@ export const apiClient = axios.create({
 });
 
 export interface BacktestParams {
-  alpha_model: "lightgbm" | "ridge" | "elasticnet";
-  regime_model: "gmm" | "kmeans" | "hierarchical";
+  alpha_model: "lightgbm" | "gbdt" | "ridge" | "elasticnet";
+  regime_model: "kmeans" | "hierarchical" | "dbscan" | "gmm";
   meta_model: "rf" | "lr" | "svm";
+  rl_policy: "q_learning" | "sarsa" | "rule" | "full_invest";
   top_pct: number;
-  take_profit_k: number;
-  stop_loss_k: number;
-  max_holding_days: number;
   prob_threshold: number;
   cost_bps: number;
-  enable_regime_control: boolean;
+  drawdown_penalty: number;
   enable_meta_labeling: boolean;
   panic_position_cap: number;
 }

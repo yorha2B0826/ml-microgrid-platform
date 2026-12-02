@@ -1,12 +1,18 @@
 <template>
   <el-container class="layout-root">
-    <el-aside width="220px" class="sidebar">
+    <el-aside width="240px" class="sidebar">
       <div class="brand">Regime-Aware Quant</div>
-      <el-menu :default-active="$route.path" router background-color="#0f172a" text-color="#cbd5e1" active-text-color="#38bdf8">
-        <el-menu-item index="/regime">1. 市场状态看板（聚类）</el-menu-item>
-        <el-menu-item index="/factors">2. 多因子投研（回归）</el-menu-item>
-        <el-menu-item index="/backtest">3. 策略回测与风控（分类）</el-menu-item>
-        <el-menu-item index="/diagnose">4. 单股信号诊断（SHAP）</el-menu-item>
+      <el-menu
+        :default-active="$route.path"
+        router
+        background-color="#0f172a"
+        text-color="#cbd5e1"
+        active-text-color="#38bdf8"
+      >
+        <el-menu-item index="/regime">1. 无监督：市场状态看板</el-menu-item>
+        <el-menu-item index="/factors">2. 监督：多因子与信号评估</el-menu-item>
+        <el-menu-item index="/backtest">3. 强化学习：动态仓位与回测</el-menu-item>
+        <el-menu-item index="/diagnose">4. 三模型联动诊断 (SHAP)</el-menu-item>
       </el-menu>
     </el-aside>
     <el-main class="main-content">

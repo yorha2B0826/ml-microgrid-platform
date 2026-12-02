@@ -1,10 +1,12 @@
-"""CLI entrypoint for leak-free Walk-Forward training & model artifact export (Member B)."""
+"""CLI entrypoint for leak-free 3-paradigm training & artifact export (Members 1, 2, 3)."""
 
 
 def main() -> None:
     print(
-        "TODO (Member B): Run PurgedWalkForwardSplitter -> Regime -> Alpha -> Meta-Labeling "
-        "and persist .joblib artifacts to artifacts/models/."
+        "TODO: Run 3-paradigm pipeline:\n"
+        "  1. Unsupervised (Member 1): PCA + K-Means/Hierarchical/DBSCAN -> regime_daily.parquet\n"
+        "  2. Supervised   (Member 2): Walk-Forward Ridge/GBDT/LGBM + Meta -> alpha_oof_scores\n"
+        "  3. RL           (Member 3): 27-state Drawdown MDP Q-Learning & SARSA -> rl_*.joblib"
     )
 
 

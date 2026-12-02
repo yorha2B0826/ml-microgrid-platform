@@ -1,57 +1,57 @@
 # 团队协作与两周里程碑指南 (12/2 – 12/15)
 
-## 1. 四人分工原则（三模型各一人 + 一人全栈）
+## 1. 四人分工原则（三大机器学习范式各一人 + 一人全栈）
 
-- **成员 1**：数据底座 + 聚类模型（市场状态识别）
-- **成员 2**：因子工程 + 回归模型（截面多因子 Alpha 预测）
-- **成员 3**：分类模型（Triple-Barrier + Meta-Labeling）+ 向量化回测引擎 + SHAP 归因
-- **成员 4**：全栈工程（FastAPI 后端 + SQLite + Vue 3 / ECharts 前端 + Docker 部署与演示视频）
+- **成员 1**：数据底座 + **无监督学习**（PCA 降维 + K-Means / 层次聚类 / DBSCAN 市场状态识别）
+- **成员 2**：22 个中性化因子 + **监督学习**（Ridge/GBDT/LightGBM 回归选股 + LR/SVM/RF 胜率分类 + 置换特征重要性/校准曲线/SHAP）
+- **成员 3**：**强化学习**（27 状态组合风控 MDP + Q-Learning / SARSA 动态仓位决策）+ 向量化回测引擎 + 四组消融实验
+- **成员 4**：**全栈工程**（FastAPI 后端 + SQLite + Vue 3 / ECharts 4 页面 + Docker 部署与演示视频）
 
 ## 2. Git 分支与提交规范
 
 - 主分支：`main`（保持随时可运行，禁止直接 force push）
 - 功能分支命名：`feat/m<1|2|3|4>-<topic>`，例如：
-  - `feat/m1-regime-clustering`
-  - `feat/m2-alpha-lgbm`
-  - `feat/m3-meta-labeling-backtest`
-  - `feat/m4-dashboard-echarts`
+  - `feat/m1-unsupervised-regime`
+  - `feat/m2-supervised-alpha-meta`
+  - `feat/m3-rl-allocator-backtest`
+  - `feat/m4-fullstack-dashboard`
 - Commit Message 遵循 Conventional Commits：
-  - `feat(data): cache HS300 daily OHLCV and index bars to Parquet`
-  - `feat(factors): add 20+ neutralized price-volume alpha factors`
-  - `feat(models): add purged walk-forward meta-labeling classifier`
-  - `feat(frontend): add ECharts regime K-line overlay`
+  - `feat(regime): add PCA + K-Means/Hierarchical/DBSCAN market regime detection`
+  - `feat(supervised): add Ridge/GBDT/LGBM walk-forward regression and calibration`
+  - `feat(rl): implement 27-state drawdown MDP with Q-Learning and SARSA`
+  - `feat(frontend): add Q-Table strategy heatmap and calibration ECharts views`
 
 ## 3. 模块间数据与产物契约（实现真正并行开发）
 
-### 3.1 成员 1 → 全体（基础行情 Parquet）
-- `data/processed/market_panel.parquet`
-  - 列：`date, symbol, name, industry, open, high, low, close, pre_close, volume, amount, turnover, vwap, market_cap, log_market_cap, daily_ret, next_open, next_vwap, is_tradable`
-  - 说明：复权后日频面板，已对齐 $T+1$ 成交参考价 (`next_open`, `next_vwap`) 并标记停牌/涨跌停不可交易日 (`is_tradable`)。
-- `data/processed/index_daily.parquet`
-  - 列：`date, open, high, low, close, volume, amount, daily_ret`（沪深 300 指数 `sh.000300`）
-- `data/features/macro_features.parquet`
-  - 列：`date, rolling_vol_20d, rolling_vol_60d, trend_slope_20d, trend_slope_60d, amount_pct_60d, market_breadth, drawdown_60d, index_ret_20d`
-- 聚类输出（供成员 3、4 读取）：`artifacts/reports/regime_daily.parquet`
-  - 列：`date, regime_id, regime_label, position_cap, pca_x, pca_y`
+### 3.1 成员 1 → 全体（已落盘基础行情 + 无监督产物）
+- **已落盘**：
+  - `data/processed/market_panel.parquet`（358,276 行 × 27 列，含 $T+1$ 开盘价与可交易标记）
+  - `data/processed/index_daily.parquet`（1,213 行沪深 300 指数）
+  - `data/features/macro_features.parquet`（1,213 行 × 17 列宏观状态特征）
+- **待成员 1 产出**：
+  - `artifacts/models/regime_kmeans.joblib`（及 `pca.joblib`, `regime_hierarchical.joblib`, `regime_dbscan.joblib`）
+  - `artifacts/reports/regime_daily.parquet`：`date, regime_id, regime_label, position_cap, pca_x, pca_y`
+  - `artifacts/reports/regime_metrics.json`：SSE 肘部曲线、Silhouette 轮廓系数、状态持续期统计
 
-### 3.2 成员 2 → 成员 3 & 4（中性化因子与 Alpha 得分）
-- `data/features/factors_raw.parquet` & `data/features/factors_neutral.parquet`
-  - 主键：`date, symbol`
-  - 辅助列：`industry, log_market_cap, is_tradable, realized_vol_20d, fwd_ret_1d, fwd_ret_5d, fwd_excess_ret_5d, fwd_ret_10d`
-  - 因子列（20+ 个中性化量价因子）：动量/反转、波动率/特质波动率、Amihud 非流动性、换手率异动、VWAP 偏离、量价相关性、日内振幅与影线结构等。
-- 回归输出（供成员 3、4 读取）：`artifacts/reports/alpha_oof_scores.parquet`
-  - 列：`date, symbol, alpha_score_ridge, alpha_score_elasticnet, alpha_score_lgbm, alpha_rank_pct`
+### 3.2 成员 2 → 成员 3 & 4（已落盘因子 + 监督学习产物）
+- **已落盘**：
+  - `data/features/factors_raw.parquet` & `data/features/factors_neutral.parquet`（358,276 行 × 37 列，22 个中性化因子 + 标签 + `raw_vol_20d`）
+- **待成员 2 产出**：
+  - `artifacts/models/{alpha_lgbm.joblib, alpha_gbdt.joblib, alpha_ridge.joblib, meta_rf.joblib}`
+  - `artifacts/reports/alpha_oof_scores.parquet`：`date, symbol, alpha_score_ridge, alpha_score_gbdt, alpha_score_lgbm, alpha_rank_pct, meta_win_prob`
+  - `artifacts/reports/supervised_eval.json`：IC 时序、五分组净值、PR-AUC、Brier Score、校准曲线与置换特征重要性
 
-### 3.3 成员 3 → 成员 4（Meta-Labeling、回测函数与 SHAP）
-- 模型权重：`artifacts/models/{regime_*.joblib, alpha_*.joblib, meta_*.joblib}`
-- 接口函数：封装 `run_vectorized_backtest(signals_df, benchmark_df, params)` 与 `diagnose_single_stock(symbol, trade_date)`，保证单次回测 < 1.5s。
+### 3.3 成员 3 → 成员 4（强化学习与回测产物）
+- `artifacts/models/{rl_q_learning.joblib, rl_sarsa.joblib}`（冻结的 27×4 Q-Table 及训练收敛曲线）
+- 封装好的实时函数：`run_vectorized_backtest(...)`（支持切换 `q_learning` / `sarsa` / `rule` / `full_invest` 与实时调参，目标 < 1.5s）
 
 ### 3.4 成员 4（OpenAPI 契约）
-- 严格遵循 `docs/API_SPEC.md`。第 1 周直接基于 `backend/routers/` 中内置的 Mock 响应完成全部 4 个 ECharts 页面，第 2 周无缝切换为真实推理与回测函数。
+- 严格遵循 `docs/API_SPEC.md`，第 1 周直接用 `backend/routers/` 中的 Mock 接口完成 4 个 ECharts 页面，第 2 周无缝接入真实产物。
 
 ## 4. 两周检查点
 
-- **12/3（Day 2）**：基础行情与 20+ 中性化因子 Parquet 落盘完成，成员 1/2/3 同步进入各自模型开发；成员 4 启动前端 4 页面骨架。
-- **12/8（Day 7 / 第 1 周截止）**：成员 1 交付聚类状态表；成员 2 交付 Ridge + LightGBM 样本外 Alpha 得分与 IC 分析；成员 3 跑通三重障碍 + Meta-Labeling 与向量化回测；成员 4 完成 4 个 ECharts 页面（Mock 数据）。
-- **12/12（Day 11）**：三类模型接入 FastAPI，前后端全链路联调通过；成员 3 完成消融实验（开关风控对比）。
-- **12/15（Day 14 / 结课提交）**：Docker 一键运行验证、录制 3～5 分钟演示视频、定稿答辩 PPT。
+- **12/2（已完成）**：沪深 300 近 5 年行情（35.8 万行）与 22 个中性化因子 Parquet 全部落盘并校验通过。
+- **12/6（Day 5）**：成员 1 交付 `regime_daily.parquet`；成员 2 交付基准 Ridge + GBDT `alpha_oof_scores.parquet`；成员 4 完成前端 4 页面骨架与基础 ECharts。
+- **12/9（Day 8）**：成员 2 补齐 LightGBM + Meta-Labeling 校准曲线与 SHAP；成员 3 跑通 Q-Learning vs SARSA 动态控仓与向量化回测消融实验。
+- **12/12（Day 11）**：三类模型接入 FastAPI 完成全链路联调与 Docker 验证。
+- **12/15（Day 14 / 结课提交）**：完成 3～5 分钟演示视频录制、答辩 PPT 定稿与线上检查演练。

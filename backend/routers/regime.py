@@ -2,46 +2,53 @@ from typing import Literal
 
 from fastapi import APIRouter
 
-from backend.schemas import RegimeOverviewResponse, RegimePoint, RegimeScatterPoint
+from backend.schemas import ElbowPoint, RegimeOverviewResponse, RegimePoint, RegimeScatterPoint
 
 router = APIRouter(prefix="/regime")
 
 
 @router.get("/overview", response_model=RegimeOverviewResponse)
 def get_regime_overview(
-    method: Literal["gmm", "kmeans", "hierarchical"] = "gmm",
+    method: Literal["kmeans", "hierarchical", "dbscan", "gmm"] = "kmeans",
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> RegimeOverviewResponse:
-    """Return market regime timeline & 2D PCA/t-SNE scatter (mock placeholder for Week 1)."""
-    # TODO (Member C): Replace mock payload with real precomputed artifacts from Member B.
+    """Return market regime timeline, PCA 2D scatter & SSE elbow curve (Week 1 mock)."""
+    # TODO (Member 4): Load Member 1's regime_daily.parquet & regime_metrics.json.
     _ = (start_date, end_date)
     return RegimeOverviewResponse(
         method=method,
         metrics={
             "silhouette_score": 0.48,
             "avg_persistence_days": 24.5,
+            "noise_ratio": 0.04 if method == "dbscan" else 0.0,
             "panic_state_return_var": 0.00042,
         },
+        elbow_curve=[
+            ElbowPoint(k=2, sse=3120.5, silhouette=0.44),
+            ElbowPoint(k=3, sse=2180.2, silhouette=0.48),
+            ElbowPoint(k=4, sse=1790.8, silhouette=0.41),
+            ElbowPoint(k=5, sse=1540.3, silhouette=0.37),
+        ],
         timeline=[
             RegimePoint(
-                date="2025-11-28",
-                open=3910.0,
-                high=3955.0,
-                low=3895.0,
-                close=3942.0,
-                volume=1.25e8,
+                date="2026-12-01",
+                open=4075.4,
+                high=4096.2,
+                low=4066.6,
+                close=4082.3,
+                volume=2.10e10,
                 regime_id=0,
                 regime_label="低波慢牛",
                 position_cap=1.0,
             ),
             RegimePoint(
-                date="2025-12-01",
-                open=3940.0,
-                high=3960.0,
-                low=3860.0,
-                close=3878.0,
-                volume=1.68e8,
+                date="2026-12-02",
+                open=4080.9,
+                high=4093.6,
+                low=4053.9,
+                close=4076.1,
+                volume=1.83e10,
                 regime_id=1,
                 regime_label="高波震荡",
                 position_cap=0.7,
@@ -49,10 +56,10 @@ def get_regime_overview(
         ],
         scatter_2d=[
             RegimeScatterPoint(
-                date="2025-11-28", x=-1.12, y=0.45, regime_id=0, regime_label="低波慢牛"
+                date="2026-12-01", x=-1.12, y=0.45, regime_id=0, regime_label="低波慢牛"
             ),
             RegimeScatterPoint(
-                date="2025-12-01", x=0.84, y=-0.31, regime_id=1, regime_label="高波震荡"
+                date="2026-12-02", x=0.84, y=-0.31, regime_id=1, regime_label="高波震荡"
             ),
         ],
     )

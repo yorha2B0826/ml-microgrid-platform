@@ -1,45 +1,50 @@
-# Regime-Aware 多因子量化投研与动态风控平台
+# Regime-Aware 多因子量化投研与强化学习动态风控平台
 
-面向真实买方量化投研流水线的机器学习端到端系统，将**聚类（市场状态识别）→ 回归（截面多因子 Alpha 预测）→ 分类（Triple-Barrier + Meta-Labeling 信号过滤与仓位控制）**三类机器学习模型串联为完整交易与风控闭环，并提供基于 FastAPI + Vue 3 + Apache ECharts 的在线投研与实时参数化回测平台。
+面向真实买方量化投研流水线、严格对应《机器学习基础与实践》三大核心范式的端到端系统：将 **无监督学习（市场状态聚类与 PCA 降维）→ 监督学习（截面多因子选股回归与元标签分类）→ 强化学习（MDP + Q-Learning / SARSA 动态仓位与回撤控制）** 串联为完整闭环，并通过 FastAPI + Vue 3 + Apache ECharts 部署在线交互与实时推理演示平台。
 
-## 1. 核心架构与业务闭环
+## 1. 核心架构与三范式闭环
 
 ```text
-日频行情 (沪深300 成分股 Parquet)
+沪深 300 成分股近 5 年日频行情 (35.8 万行本地 Parquet)
         │
-        ├─▶ [1. 聚类 Clustering · 成员 1] 市场状态识别 (K-Means / GMM / 层次聚类)
-        │       └─▶ 识别低波慢牛 / 高波震荡 / 恐慌下跌 → 动态控制总仓位上限 (100% → 30%~50%)
+        ├─▶ [1. 无监督学习 · 成员 1] PCA 降维 + K-Means / 层次聚类 / DBSCAN (可扩展 GMM)
+        │       └─▶ 识别市场宏观状态 R_t ∈ {低波慢牛, 高波震荡, 恐慌下跌} + SSE 肘部/轮廓系数
         │
-        ├─▶ [2. 回归 Regression · 成员 2] 截面多因子 Alpha 预测 (Ridge / ElasticNet / LightGBM)
-        │       └─▶ 20+ 中性化量价因子 → 预测未来 T 日截面超额收益 → 选出 Top 10% 候选标的
+        ├─▶ [2. 监督学习 · 成员 2] 回归(Ridge / GBDT / LightGBM) + 分类(LR / SVM / RF)
+        │       └─▶ 22 个中性化因子 → Walk-Forward 选出 Top 10% 组合与胜率置信度 S_t
+        │           + 置换特征重要性 / 概率校准曲线 (Brier Score) / SHAP 单股归因
         │
-        └─▶ [3. 分类 Classification · 成员 3] Triple-Barrier + Meta-Labeling (LR / RF / SVM)
-                └─▶ 预测买入后先触及止盈线概率 p ∈ [0,1] → 过滤假突破并按概率加权仓位
+        └─▶ [3. 强化学习 · 成员 3] 27 状态组合风控 MDP + Q-Learning vs. SARSA
+                └─▶ 状态 s_t = (市场状态 R_t, 信号置信度 S_t, 当前回撤档位 D_t)
+                    动作 w_t ∈ {0.0, 0.3, 0.7, 1.0} → 扣除双边费率与回撤惩罚 λ·ΔDD_t
+                    样本内训练 Q-Table，冻结后在样本外做无泄露向量化回测与消融对比
                         │
                         ▼
-        向量化回测引擎 (含双边费率/印花税/滑点/T+1成交) + SHAP 单股决策归因
-                        │
-                        ▼
-        [4. 全栈可视化与部署 · 成员 4] FastAPI + SQLite + Vue 3 + ECharts
+        [4. 全栈工程与可视化部署 · 成员 4] FastAPI + SQLite + Vue 3 + ECharts (4 个交互页面)
 ```
 
-详细业务设计与 4 个量化工程细节请参阅 [docs/PROJECT_DESIGN.md](docs/PROJECT_DESIGN.md)。
+完整设计细节见 [docs/PROJECT_DESIGN.md](docs/PROJECT_DESIGN.md)。
 
 ## 2. 仓库目录结构
 
 ```text
 regime-quant-platform/
-├── quant/                  # 核心量化研究与模型包（成员 1、2、3）
-│   ├── config.py           # 全局路径、股票池、交易成本与三重障碍参数
-│   ├── data/               # 行情拉取与 Parquet 清洗对齐（成员 1）
-│   ├── factors/            # 宏观特征（成员 1）、20+ 量价因子与截面中性化（成员 2）
-│   ├── validation/         # Rolling Walk-Forward + Purging & Embargo 切分器（共用 / 成员 3）
-│   ├── models/             # regime(成员1) / alpha(成员2) / meta_labeling & explain(成员3)
+├── quant/                  # 核心量化研究与三范式模型包（成员 1、2、3）
+│   ├── config.py           # 全局路径、股票池、交易成本、三重障碍与 RL 参数
+│   ├── data/               # 沪深 300 行情拉取与 T+1 清洗对齐（成员 1）
+│   ├── factors/            # 宏观状态特征（成员 1）、22 个中性化量价因子（成员 2）
+│   ├── validation/         # Rolling Walk-Forward + Purging & Embargo 切分器（共用）
+│   ├── models/
+│   │   ├── regime.py       # 无监督：PCA + K-Means / 层次聚类 / DBSCAN / GMM（成员 1）
+│   │   ├── alpha.py        # 监督回归：Ridge / ElasticNet / GBDT / LightGBM（成员 2）
+│   │   ├── meta_labeling.py# 监督分类：Triple-Barrier + LR / SVM / RF（成员 2）
+│   │   ├── explain.py      # 置换特征重要性 + SHAP 单股归因（成员 2）
+│   │   └── rl_allocator.py # 强化学习：27 状态风控 MDP + Q-Learning / SARSA（成员 3）
 │   └── backtest/           # 向量化回测引擎与专业绩效指标（成员 3）
 ├── backend/                # FastAPI 后端服务与 SQLite 回测历史存储（成员 4）
 ├── frontend/               # Vue 3 + TypeScript + Element Plus + ECharts（成员 4）
 ├── scripts/                # 数据抓取、因子构建、端到端训练 CLI 脚本
-├── tests/                  # 单元测试（含防数据泄露与中性化验证）
+├── tests/                  # 单元测试（防数据泄露、中性化正交性、RL MDP 收敛）
 ├── data/                   # 本地 Parquet 数据目录（已 gitignore）
 ├── artifacts/              # 导出的模型权重 (.joblib) 与离线评估报告（已 gitignore）
 └── docs/                   # 项目设计文档、OpenAPI 契约与团队协作指南
@@ -47,45 +52,32 @@ regime-quant-platform/
 
 ## 3. 快速开始
 
-### 环境要求
-- Python `3.11` 或 `3.12`（推荐使用 `uv` 管理虚拟环境，已通过 `.python-version` 锁定 `3.12`）
-- Node.js `>= 20` 与 `pnpm`
-
-### 安装依赖
-
 ```bash
+# 1. 安装依赖
 cp .env.example .env
 make setup-backend
 make setup-frontend
-```
 
-### 数据落盘与因子构建
-
-```bash
-# 拉取沪深 300 行情并落盘至 data/raw/ 与 data/processed/
+# 2. 数据与因子落盘（沪深 300 近 5 年日频行情 + 22 个中性化因子）
 uv run python scripts/fetch_data.py
-
-# 计算宏观市场特征 + 20+ 中性化量价因子并落盘至 data/features/
 uv run python scripts/build_factors.py
-```
 
-### 启动开发服务
+# 3. 运行单元测试与代码检查
+make test
+make lint
 
-```bash
-# 终端 1：启动 FastAPI 后端 (http://localhost:8000，Swagger 文档 /docs)
-make dev-backend
-
-# 终端 2：启动 Vue 3 前端 (http://localhost:5173)
-make dev-frontend
+# 4. 启动前后端开发服务
+make dev-backend    # http://localhost:8000 (Swagger: /docs)
+make dev-frontend   # http://localhost:5173
 ```
 
 ## 4. 四人两周协作分工 (12/2 – 12/15)
 
-| 成员 | 核心职责 | 负责目录 | 第 1 周目标 (12/2 – 12/8) | 第 2 周目标 (12/9 – 12/15) |
+| 成员 | 负责核心范式 | 负责目录 | 第 1 周目标 (12/2 – 12/8) | 第 2 周目标 (12/9 – 12/15) |
 | :--- | :--- | :--- | :--- | :--- |
-| **成员 1** | **数据底座 + 聚类（市场状态识别）** | `quant/data/`<br>`quant/factors/market_features.py`<br>`quant/models/regime.py` | 完成行情 Parquet 落盘与宏观特征，跑通 K-Means/GMM/层次聚类并输出状态表 | 优化聚类参数与状态命名、输出 Silhouette/持续期/PCA 散点产物及 PPT 聚类部分 |
-| **成员 2** | **因子工程 + 回归（截面 Alpha 预测）** | `quant/factors/alpha_factors.py`<br>`quant/factors/neutralize.py`<br>`quant/models/alpha.py` | 完成 20+ 中性化因子与 Walk-Forward 回归（Ridge/ElasticNet/LightGBM），输出 OOS 得分表 | 因子筛选与特征调优、产出 IC/RankIC/ICIR 与五分组净值分析及 PPT 回归部分 |
-| **成员 3** | **分类（Triple-Barrier + Meta-Labeling）+ 回测与 SHAP** | `quant/validation/`<br>`quant/models/meta_labeling.py`<br>`quant/models/explain.py`<br>`quant/backtest/` | 跑通三重障碍标注、Purged/Embargo 分类（LR/RF/SVM）与向量化回测引擎 | 封装实时回测与单股 SHAP 诊断接口、完成开关风控消融实验及 PPT 风控部分 |
-| **成员 4** | **全栈工程（FastAPI + Vue 3 / ECharts + 部署）** | `backend/`<br>`frontend/`<br>`docker-compose.yml` | 基于 Mock API 完成 4 个 ECharts 核心页面布局、交互控件与 SQLite 历史记录 | 接入真实模型与回测函数、优化单次回测耗时 (<1.5s)、Docker 部署与演示视频 |
+| **成员 1** | **数据底座 + 无监督学习**（聚类 + PCA） | `quant/data/`<br>`quant/factors/market_features.py`<br>`quant/models/regime.py` | 完成行情与宏观特征落盘，跑通 PCA + K-Means / 层次 / DBSCAN 并输出状态表 | 输出 SSE 肘部图、轮廓系数、状态持续期与 PCA 二维投影产物及 PPT 无监督部分 |
+| **成员 2** | **因子工程 + 监督学习**（回归 + 分类 + 解释） | `quant/factors/alpha_factors.py`<br>`quant/factors/neutralize.py`<br>`quant/models/{alpha,meta_labeling,explain}.py` | 完成 22 个中性化因子、Walk-Forward 回归（Ridge/GBDT/LGBM）与 Triple-Barrier 分类（LR/SVM/RF） | 输出 IC/五分组净值、PR-AUC、Brier 校准曲线、置换特征重要性、SHAP 及 PPT 监督部分 |
+| **成员 3** | **强化学习**（MDP + Q-Learning / SARSA）+ **回测引擎** | `quant/validation/`<br>`quant/models/rl_allocator.py`<br>`quant/backtest/` | 跑通 27 状态组合风控 MDP、Q-Learning vs SARSA 样本内训练与样本外无泄露向量化回测 | 封装实时参数化回测与 Q-Table 查表函数、完成四组消融对比实验及 PPT 强化学习部分 |
+| **成员 4** | **全栈工程与可视化部署**（FastAPI + Vue 3 / ECharts） | `backend/`<br>`frontend/`<br>`docker-compose.yml` | 基于 Mock API 完成 4 个核心 ECharts 页面布局（含 Q-Table 热力图与校准曲线） | 对接真实模型与回测引擎、优化接口耗时 (<1.5s)、Docker 打包与演示视频录制 |
 
-模块间 Parquet 字段契约与分支规范详见 [docs/TEAM_WORKFLOW.md](docs/TEAM_WORKFLOW.md) 和 [docs/API_SPEC.md](docs/API_SPEC.md)。
+模块间 Parquet 契约与接口定义详见 [docs/TEAM_WORKFLOW.md](docs/TEAM_WORKFLOW.md) 和 [docs/API_SPEC.md](docs/API_SPEC.md)。

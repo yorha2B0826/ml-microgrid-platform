@@ -1,4 +1,4 @@
-"""Global configuration for data paths, trading costs, and ML pipeline hyperparameters."""
+"""Global configuration for data paths, trading costs, and 3-paradigm ML hyperparameters."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,25 +15,32 @@ REPORTS_DIR = ARTIFACTS_DIR / "reports"
 
 @dataclass(frozen=True)
 class QuantConfig:
-    """Default research and backtest parameters."""
+    """Default research, RL MDP, and backtest parameters."""
 
     universe: str = "hs300"
     start_date: str = "2021-12-01"
     end_date: str = "2026-12-02"
-    # Alpha prediction horizon (trading days)
+    # Supervised alpha prediction horizon (trading days)
     forward_horizon: int = 5
-    # Triple-barrier defaults
+    # Triple-barrier defaults (for Meta-Labeling classification)
     take_profit_k: float = 2.0
     stop_loss_k: float = 1.5
     max_holding_days: int = 10
     # Trading friction (single-side bps: commission + stamp duty + slippage)
     single_side_cost_bps: float = 15.0
-    # Regime risk control defaults
+    # Unsupervised hard-rule fallback cap
     panic_position_cap: float = 0.40
     # Purged walk-forward defaults
     train_window_days: int = 504
     test_window_days: int = 63
     embargo_days: int = 10
+    # Reinforcement Learning (27-state drawdown risk-control MDP) defaults
+    rl_actions: tuple[float, ...] = (0.0, 0.3, 0.7, 1.0)
+    rl_drawdown_bins: tuple[float, float] = (0.03, 0.08)
+    rl_drawdown_penalty: float = 2.0
+    rl_learning_rate: float = 0.1
+    rl_discount_gamma: float = 0.95
+    rl_episodes: int = 150
 
 
 DEFAULT_CONFIG = QuantConfig()

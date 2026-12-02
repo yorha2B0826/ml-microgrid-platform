@@ -1,24 +1,25 @@
-"""High-speed vectorized backtest engine with realistic A-share/ETF trading friction.
+"""High-speed vectorized backtest engine supporting RL / Rule / Full-Invest ablation modes.
 
-Owner: Member 3 (分类 + 回测与 SHAP)
+Owner: Member 3 (强化学习 + 回测引擎)
 """
 
 from dataclasses import dataclass
+from typing import Literal
 
 import pandas as pd
+
+RLPolicyType = Literal["q_learning", "sarsa", "rule", "full_invest"]
 
 
 @dataclass(frozen=True)
 class BacktestParams:
     """User-configurable parameters exposed to the FastAPI real-time backtest endpoint."""
 
+    rl_policy: RLPolicyType = "q_learning"
     top_pct: float = 0.10
-    take_profit_k: float = 2.0
-    stop_loss_k: float = 1.5
-    max_holding_days: int = 10
-    prob_threshold: float = 0.55
+    prob_threshold: float = 0.50
     cost_bps: float = 15.0
-    enable_regime_control: bool = True
+    drawdown_penalty: float = 2.0
     enable_meta_labeling: bool = True
     panic_position_cap: float = 0.40
 
@@ -29,8 +30,8 @@ def run_vectorized_backtest(
     params: BacktestParams,
 ) -> dict:
     """Run vectorized portfolio simulation (< 1.5s target) enforcing:
-    - T-day close signal generation -> T+1 open/VWAP execution
+    - T-day close signal generation -> T+1 open execution
     - Explicit bilateral commission + stamp duty + slippage (`cost_bps`)
-    - Regime-aware gross exposure cap & probability-weighted Meta-Labeling sizing
+    - Policy ablation: `q_learning` vs `sarsa` vs `rule` (hard regime cap) vs `full_invest`
     """
-    raise NotImplementedError("TODO (Member B): Implement vectorized backtest engine.")
+    raise NotImplementedError("TODO (Member 3): Implement vectorized backtest engine.")
