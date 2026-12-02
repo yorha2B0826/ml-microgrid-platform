@@ -1,6 +1,6 @@
 """Standard quantitative portfolio evaluation metrics.
 
-Owner: Member B (模型与回测核心)
+Owner: Member 3 (分类 + 回测与 SHAP)
 """
 
 import numpy as np

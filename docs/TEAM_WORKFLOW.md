@@ -1,35 +1,57 @@
 # 团队协作与两周里程碑指南 (12/2 – 12/15)
 
-## 1. Git 分支与提交规范
+## 1. 四人分工原则（三模型各一人 + 一人全栈）
+
+- **成员 1**：数据底座 + 聚类模型（市场状态识别）
+- **成员 2**：因子工程 + 回归模型（截面多因子 Alpha 预测）
+- **成员 3**：分类模型（Triple-Barrier + Meta-Labeling）+ 向量化回测引擎 + SHAP 归因
+- **成员 4**：全栈工程（FastAPI 后端 + SQLite + Vue 3 / ECharts 前端 + Docker 部署与演示视频）
+
+## 2. Git 分支与提交规范
 
 - 主分支：`main`（保持随时可运行，禁止直接 force push）
-- 功能分支命名：`feat/<member>-<topic>`，例如：
-  - `feat/a-factor-pipeline`
-  - `feat/b-triple-barrier-backtest`
-  - `feat/c-fastapi-endpoints`
-  - `feat/d-echarts-dashboard`
+- 功能分支命名：`feat/m<1|2|3|4>-<topic>`，例如：
+  - `feat/m1-regime-clustering`
+  - `feat/m2-alpha-lgbm`
+  - `feat/m3-meta-labeling-backtest`
+  - `feat/m4-dashboard-echarts`
 - Commit Message 遵循 Conventional Commits：
-  - `feat(factors): implement Amihud illiquidity and neutralization`
-  - `feat(models): add purged walk-forward validation for meta-labeling`
-  - `fix(backtest): align execution price to T+1 open`
-  - `docs(api): update backtest response schema`
+  - `feat(data): cache HS300 daily OHLCV and index bars to Parquet`
+  - `feat(factors): add 20+ neutralized price-volume alpha factors`
+  - `feat(models): add purged walk-forward meta-labeling classifier`
+  - `feat(frontend): add ECharts regime K-line overlay`
 
-## 2. 并行开发契约（降低耦合）
+## 3. 模块间数据与产物契约（实现真正并行开发）
 
-1. **成员 A ↔ 成员 B 数据接口约定**：
-   - `data/processed/market_panel.parquet`：包含 `date, symbol, open, high, low, close, volume, amount, vwap, market_cap, industry, is_tradable`
-   - `data/processed/index_daily.parquet`：基准指数（如沪深 300）日频行情
-   - `data/features/factors_neutral.parquet`：`date, symbol` + 20+ 中性化因子列 + `fwd_ret_5d`, `fwd_excess_ret_5d`
-   - `data/features/macro_features.parquet`：`date` + `rolling_vol_20d, trend_slope_20d, amount_pct_60d, market_breadth`
-2. **成员 B ↔ 成员 C 模型产物约定**：
-   - 模型导出至 `artifacts/models/`（如 `regime_gmm.joblib`, `alpha_lgbm.joblib`, `meta_rf.joblib`）
-   - 预计算面板与信号缓存至 `artifacts/reports/` 供 FastAPI 启动时预加载，保证参数化回测 1～2 秒内返回。
-3. **成员 C ↔ 成员 D API 契约**：
-   - 严格遵循 `docs/API_SPEC.md`。第 1 周由成员 C 提供符合 Schema 的 Mock 响应，成员 D 即可同步完成全部 4 个 ECharts 页面。
+### 3.1 成员 1 → 全体（基础行情 Parquet）
+- `data/processed/market_panel.parquet`
+  - 列：`date, symbol, name, industry, open, high, low, close, pre_close, volume, amount, turnover, vwap, market_cap, log_market_cap, daily_ret, next_open, next_vwap, is_tradable`
+  - 说明：复权后日频面板，已对齐 $T+1$ 成交参考价 (`next_open`, `next_vwap`) 并标记停牌/涨跌停不可交易日 (`is_tradable`)。
+- `data/processed/index_daily.parquet`
+  - 列：`date, open, high, low, close, volume, amount, daily_ret`（沪深 300 指数 `sh.000300`）
+- `data/features/macro_features.parquet`
+  - 列：`date, rolling_vol_20d, rolling_vol_60d, trend_slope_20d, trend_slope_60d, amount_pct_60d, market_breadth, drawdown_60d, index_ret_20d`
+- 聚类输出（供成员 3、4 读取）：`artifacts/reports/regime_daily.parquet`
+  - 列：`date, regime_id, regime_label, position_cap, pca_x, pca_y`
 
-## 3. 两周检查点
+### 3.2 成员 2 → 成员 3 & 4（中性化因子与 Alpha 得分）
+- `data/features/factors_raw.parquet` & `data/features/factors_neutral.parquet`
+  - 主键：`date, symbol`
+  - 辅助列：`industry, log_market_cap, is_tradable, realized_vol_20d, fwd_ret_1d, fwd_ret_5d, fwd_excess_ret_5d, fwd_ret_10d`
+  - 因子列（20+ 个中性化量价因子）：动量/反转、波动率/特质波动率、Amihud 非流动性、换手率异动、VWAP 偏离、量价相关性、日内振幅与影线结构等。
+- 回归输出（供成员 3、4 读取）：`artifacts/reports/alpha_oof_scores.parquet`
+  - 列：`date, symbol, alpha_score_ridge, alpha_score_elasticnet, alpha_score_lgbm, alpha_rank_pct`
 
-- **12/4（Day 3）**：成员 A 完成行情 Parquet 缓存；成员 C 启动 Mock API；成员 D 完成基础布局与路由。
-- **12/8（Day 7 / 第 1 周截止）**：成员 A 交付中性化因子库；成员 B 跑通三类模型闭环与无泄露回测；成员 D 完成 4 个页面图表组件。
-- **12/12（Day 11）**：前后端对接真实模型与回测引擎完成全链路联调；成员 B 完成消融实验对比数据。
+### 3.3 成员 3 → 成员 4（Meta-Labeling、回测函数与 SHAP）
+- 模型权重：`artifacts/models/{regime_*.joblib, alpha_*.joblib, meta_*.joblib}`
+- 接口函数：封装 `run_vectorized_backtest(signals_df, benchmark_df, params)` 与 `diagnose_single_stock(symbol, trade_date)`，保证单次回测 < 1.5s。
+
+### 3.4 成员 4（OpenAPI 契约）
+- 严格遵循 `docs/API_SPEC.md`。第 1 周直接基于 `backend/routers/` 中内置的 Mock 响应完成全部 4 个 ECharts 页面，第 2 周无缝切换为真实推理与回测函数。
+
+## 4. 两周检查点
+
+- **12/3（Day 2）**：基础行情与 20+ 中性化因子 Parquet 落盘完成，成员 1/2/3 同步进入各自模型开发；成员 4 启动前端 4 页面骨架。
+- **12/8（Day 7 / 第 1 周截止）**：成员 1 交付聚类状态表；成员 2 交付 Ridge + LightGBM 样本外 Alpha 得分与 IC 分析；成员 3 跑通三重障碍 + Meta-Labeling 与向量化回测；成员 4 完成 4 个 ECharts 页面（Mock 数据）。
+- **12/12（Day 11）**：三类模型接入 FastAPI，前后端全链路联调通过；成员 3 完成消融实验（开关风控对比）。
 - **12/15（Day 14 / 结课提交）**：Docker 一键运行验证、录制 3～5 分钟演示视频、定稿答辩 PPT。

@@ -1,6 +1,6 @@
 """Stage 3 (Classification): Triple-Barrier Labeling & Meta-Labeling Risk Filter.
 
-Owner: Member B (模型与回测核心)
+Owner: Member 3 (分类 + 回测与 SHAP)
 """
 
 from typing import Literal

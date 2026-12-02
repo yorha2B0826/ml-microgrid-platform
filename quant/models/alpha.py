@@ -1,6 +1,6 @@
 """Stage 2 (Regression): Cross-sectional Multi-Factor Alpha Model (Ridge / ElasticNet / LightGBM).
 
-Owner: Member B (模型与回测核心)
+Owner: Member 2 (因子工程 + 回归)
 """
 
 from typing import Literal

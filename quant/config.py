@@ -18,8 +18,8 @@ class QuantConfig:
     """Default research and backtest parameters."""
 
     universe: str = "hs300"
-    start_date: str = "2021-01-01"
-    end_date: str = "2026-11-30"
+    start_date: str = "2021-12-01"
+    end_date: str = "2026-12-02"
     # Alpha prediction horizon (trading days)
     forward_horizon: int = 5
     # Triple-barrier defaults

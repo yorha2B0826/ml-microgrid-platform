@@ -1,6 +1,6 @@
 """Stage 1 (Clustering): Market Regime Detection (K-Means / GMM / Hierarchical).
 
-Owner: Member B (模型与回测核心)
+Owner: Member 1 (数据底座 + 聚类)
 """
 
 from typing import Literal

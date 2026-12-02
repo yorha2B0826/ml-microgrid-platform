@@ -1,6 +1,6 @@
 """Rolling Walk-Forward splitter with Purging & Embargo to eliminate label overlap leakage.
 
-Owner: Member A & Member B
+Owner: Shared / Member 2 & Member 3
 
 Reference: Marcos Lopez de Prado, *Advances in Financial Machine Learning* (Chapter 7).
 """
