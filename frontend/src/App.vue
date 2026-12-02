@@ -1,7 +1,7 @@
 <template>
   <el-container class="layout-root">
     <el-aside width="240px" class="sidebar">
-      <div class="brand">Regime-Aware Quant</div>
+      <div class="brand">ML Quant Platform</div>
       <el-menu
         :default-active="$route.path"
         router

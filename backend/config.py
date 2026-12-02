@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    app_name: str = "Regime-Aware Quant Platform API"
+    app_name: str = "ML Quant Platform API"
     api_prefix: str = "/api/v1"
     data_dir: str = "./data"
     artifacts_dir: str = "./artifacts"

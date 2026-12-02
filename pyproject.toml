@@ -1,7 +1,7 @@
 [project]
-name = "regime-quant-platform"
+name = "ml-quant-platform"
 version = "0.1.0"
-description = "Regime-Aware 多因子量化投研与动态风控平台"
+description = "多因子量化投研与动态风控平台"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
