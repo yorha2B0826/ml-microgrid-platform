@@ -12,6 +12,11 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
+from lightgbm import LGBMRegressor
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import ElasticNet, Ridge
+from sklearn.pipeline import make_pipeline
 
 AlphaModelType = Literal["ridge", "elasticnet", "gbdt", "lightgbm"]
 
@@ -23,16 +28,66 @@ class AlphaPredictor:
         self.model_type = model_type
         self.random_state = random_state
         self.model = None
+        self.feature_cols: list[str] = []
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "AlphaPredictor":
         """Fit linear baseline (Ridge/ElasticNet) or tree ensemble (GBDT/LightGBM)."""
-        raise NotImplementedError("TODO (Member 2): Fit Ridge / ElasticNet / GBDT / LightGBM.")
+        estimators = {
+            "ridge": Ridge(alpha=10.0),
+            "elasticnet": ElasticNet(alpha=0.0001, l1_ratio=0.25),
+            "gbdt": GradientBoostingRegressor(
+                n_estimators=80, max_depth=2, min_samples_leaf=100, random_state=self.random_state
+            ),
+            "lightgbm": LGBMRegressor(
+                n_estimators=100,
+                learning_rate=0.04,
+                num_leaves=15,
+                min_child_samples=150,
+                random_state=self.random_state,
+                n_jobs=4,
+                verbosity=-1,
+            ),
+        }
+        self.feature_cols = list(X.columns)
+        imputer = SimpleImputer(strategy="median", keep_empty_features=True)
+        self.model = make_pipeline(
+            imputer.set_output(transform="pandas"), estimators[self.model_type]
+        )
+        self.model.fit(X, y)
+        return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """Score stocks cross-sectionally."""
-        raise NotImplementedError("TODO (Member 2): Generate cross-sectional alpha scores.")
+        if self.model is None:
+            raise RuntimeError("Fit the alpha model before prediction.")
+        return self.model.predict(X[self.feature_cols])
 
     @staticmethod
     def evaluate_ic(df_preds: pd.DataFrame) -> dict[str, float]:
-        """Compute daily IC, RankIC (Spearman), ICIR, and 5-quantile portfolio monotonicity."""
-        raise NotImplementedError("TODO (Member 2): Compute IC / RankIC / ICIR metrics.")
+        """Summarize daily Pearson IC and Spearman RankIC from date, score and target."""
+        per_date = daily_ic(df_preds)
+        averages = per_date[["ic", "rank_ic"]].mean()
+        deviations = per_date[["ic", "rank_ic"]].std(ddof=1)
+        ratios = averages.div(deviations.where(deviations > 0))
+        return {
+            "mean_ic": float(averages["ic"]),
+            "mean_rank_ic": float(averages["rank_ic"]),
+            "icir": float(ratios["ic"]),
+            "rank_icir": float(ratios["rank_ic"]),
+        }
+
+
+def daily_ic(predictions: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for date, day in predictions.groupby("date", sort=True):
+        pairs = day[["score", "target"]].dropna()
+        if len(pairs) < 3 or pairs["score"].nunique() < 2 or pairs["target"].nunique() < 2:
+            continue
+        rows.append(
+            (
+                date,
+                pairs["score"].corr(pairs["target"]),
+                pairs["score"].rank().corr(pairs["target"].rank()),
+            )
+        )
+    return pd.DataFrame(rows, columns=["date", "ic", "rank_ic"])

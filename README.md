@@ -71,6 +71,22 @@ make dev-backend    # http://localhost:8000 (Swagger: /docs)
 make dev-frontend   # http://localhost:5173
 ```
 
+### 独立运行监督学习模块
+
+在仓库根目录使用 Python 3.12。团队数据包位于仓库的上一级目录时，可以直接使用里面的因子和行情：
+
+```powershell
+tar -xf ../data.zip data/features/factors_neutral.parquet data/features/factors_raw.parquet data/processed/market_panel.parquet
+uv run --locked --with matplotlib python -m scripts.train_supervised
+```
+
+`--smoke` 跑一个验证折，输出至 `artifacts` 下的 `supervised_smoke` 子目录。正式运行可复用该折和其他已完成的折，`--fresh` 重新训练各折。
+
+- `artifacts/reports/alpha_oof_scores.parquet` 提供逐日逐股的三种回归分数和三种分类概率。`alpha_rank_pct` 与 `alpha_selected` 对应 LightGBM，`meta_win_prob` 对应候选样本上训练和校准的随机森林。`supervised_daily_signals.parquet` 提供每日 Top 10% 候选的平均胜率和候选数量。
+- `artifacts/reports/supervised_eval.json` 的顶层结果对应默认 LightGBM、随机森林和 5 日周期。`regression` 和 `classification` 分别按模型名索引，`folds` 保留日期、标签截至时间、训练耗时和验证期阈值。分类指标基于默认 Alpha 的样本外 Top 10% 候选，PR-AUC 采用 Average Precision。
+- `artifacts/models/` 的模型文件取自最后一个验证折，可用于该折及后续日期的推理。历史分数使用逐折样本外产物。`supervised_diagnostic_example.json` 中的 SHAP 解释的是 LightGBM 预测分数，图表在 `artifacts/reports/supervised_figures/`。
+- 五分组使用不重叠的 5 个交易日持有期，展示毛收益和 Q5−Q1 研究对照。三重障碍以 T+1 开盘入场，T+2 起检查退出，同日日内双触碰按止损优先。样本使用数据包提供的成分股名单快照。
+
 ## 4. 四人两周协作分工 (12/2 – 12/15)
 
 | 成员 | 负责核心范式 | 负责目录 | 第 1 周目标 (12/2 – 12/8) | 第 2 周目标 (12/9 – 12/15) |

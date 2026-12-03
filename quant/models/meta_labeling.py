@@ -1,17 +1,16 @@
-"""Stage 2B (Supervised Classification): Triple-Barrier Labeling & Meta-Labeling Confidence.
-
-Owner: Member 2 (因子工程 + 监督学习)
-
-Evaluates candidate signals with course Chapter 2 metrics:
-- ROC-AUC & PR-AUC
-- Brier Score & Probability Calibration Curve
-- Cost-sensitive Decision Threshold
-"""
+"""Stage 2B: volatility-scaled event labels and calibrated meta-classifiers."""
 
 from typing import Literal
 
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import LinearSVC
 
 MetaModelType = Literal["lr", "rf", "svm"]
 
@@ -23,34 +22,158 @@ def apply_triple_barrier(
     stop_loss_k: float = 1.5,
     max_holding_days: int = 10,
 ) -> pd.DataFrame:
-    """Label candidate trades using dynamic volatility-scaled Triple-Barrier thresholds:
+    """Label each T-close signal using a T+1 open entry and first exit from T+2.
 
-        U_t = P_t * (1 + k_u * sigma_t)
-        L_t = P_t * (1 - k_d * sigma_t)
-
-    Returns DataFrame with columns: `meta_label` (1 if upper barrier hit first else 0),
-    `barrier_hit_date` (for Purging/Embargo), and `realized_return`.
+    Volatility is in daily return units, indexed like prices. The horizon counts market
+    sessions starting at T+2. An opening gap executes at the open, an intraday touch
+    executes at the barrier, and an intraday double touch is resolved stop first.
+    Explicit suspensions do not trigger a barrier. Unknown paths and unfinished events
+    leave the target missing.
     """
-    raise NotImplementedError("TODO (Member 2): Implement Triple-Barrier labeling.")
+    if max_holding_days < 1 or min(take_profit_k, stop_loss_k) <= 0:
+        raise ValueError("Barrier multipliers and holding days must be positive.")
+
+    panel = prices.copy()
+    panel["date"] = pd.to_datetime(panel["date"])
+    panel["sigma"] = volatility.reindex(panel.index)
+    dates = pd.DatetimeIndex(sorted(panel["date"].unique()))
+    symbols = pd.Index(panel["symbol"].unique())
+    date_id = dates.get_indexer(panel["date"])
+    symbol_id = symbols.get_indexer(panel["symbol"])
+
+    def price_grid(column: str, default: float = np.nan) -> np.ndarray:
+        grid = np.full((len(dates), len(symbols)), np.nan)
+        grid[date_id, symbol_id] = panel[column].to_numpy() if column in panel else default
+        return grid
+
+    def future(grid: np.ndarray, lag: int) -> np.ndarray:
+        values = np.full_like(grid, np.nan)
+        if lag < len(dates):
+            values[:-lag] = grid[lag:]
+        return values
+
+    opens, highs, lows, closes = map(price_grid, ("open", "high", "low", "close"))
+    status = price_grid("tradestatus", 1.0)
+    sigma = price_grid("sigma")
+    entry = future(opens, 1)
+    upper = entry * (1.0 + take_profit_k * sigma)
+    lower = entry * (1.0 - stop_loss_k * sigma)
+    pending = (entry > 0) & (sigma > 0) & (lower > 0) & (future(status, 1) == 1)
+    if "is_tradable" in panel:
+        pending &= price_grid("is_tradable") == 1
+
+    label = np.full_like(entry, np.nan)
+    exit_price = np.full_like(entry, np.nan)
+    hit_date = np.full(entry.shape, np.datetime64("NaT"), dtype="datetime64[ns]")
+    double_touch = np.zeros_like(pending)
+    for lag in range(2, max_holding_days + 2):
+        session_open, high, low, close = (
+            future(grid, lag) for grid in (opens, highs, lows, closes)
+        )
+        trade_status = future(status, lag)
+        tradable = (trade_status == 1) & (session_open > 0) & (high > 0) & (low > 0) & (close > 0)
+        pending &= tradable | (trade_status == 0)
+        active = pending & tradable
+        gap_up = active & (session_open >= upper)
+        gap_down = active & (session_open <= lower)
+        inside = active & ~gap_up & ~gap_down
+        up = inside & (high >= upper)
+        down = inside & (low <= lower)
+        double_touch |= up & down
+        win = gap_up | (up & ~down)
+        loss = gap_down | down
+        timeout = active & ~win & ~loss & (lag == max_holding_days + 1)
+        resolved = win | loss | timeout
+        label[resolved] = win[resolved]
+        exit_price[gap_up | gap_down] = session_open[gap_up | gap_down]
+        exit_price[up & ~down] = upper[up & ~down]
+        exit_price[down] = lower[down]
+        exit_price[timeout] = close[timeout]
+        row, column = np.nonzero(resolved)
+        hit_date[row, column] = dates.to_numpy()[row + lag]
+        pending &= ~resolved
+
+    indexer = (date_id, symbol_id)
+    returns = np.divide(exit_price, entry, out=np.full_like(entry, np.nan), where=entry > 0) - 1
+    return pd.DataFrame(
+        {
+            "meta_label": label[indexer],
+            "barrier_hit_date": hit_date[indexer],
+            "realized_return": returns[indexer],
+            "both_barriers_hit": double_touch[indexer],
+        },
+        index=panel.index,
+    )
 
 
 class MetaLabelingClassifier:
-    """Predict probability p in [0, 1] that a candidate signal hits take-profit before stop-loss."""
+    """Predict the probability that a candidate touches take-profit first."""
 
     def __init__(self, model_type: MetaModelType = "rf", random_state: int = 42) -> None:
         self.model_type = model_type
         self.random_state = random_state
         self.model = None
+        self.calibrator = None
+        self.feature_cols: list[str] = []
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "MetaLabelingClassifier":
-        """Fit calibrated classifier (LogisticRegression / RandomForest / SVC)."""
-        raise NotImplementedError("TODO (Member 2): Fit Meta-Labeling classifier.")
+        estimators = {
+            "lr": LogisticRegression(C=0.3, max_iter=1000, random_state=self.random_state),
+            "svm": LinearSVC(C=0.03, max_iter=5000, random_state=self.random_state),
+            "rf": RandomForestClassifier(
+                n_estimators=120,
+                max_depth=8,
+                min_samples_leaf=40,
+                n_jobs=4,
+                random_state=self.random_state,
+            ),
+        }
+        self.feature_cols = list(X.columns)
+        preprocessor = [SimpleImputer(strategy="median", keep_empty_features=True)]
+        if self.model_type in ("lr", "svm"):
+            preprocessor.append(StandardScaler())
+        self.model = make_pipeline(*preprocessor, estimators[self.model_type])
+        self.model.fit(X, y)
+        self.calibrator = None
+        return self
+
+    def _margin(self, X: pd.DataFrame) -> np.ndarray:
+        if self.model is None:
+            raise RuntimeError("Fit the meta-classifier before prediction.")
+        X = X[self.feature_cols]
+        if self.model_type != "rf":
+            return self.model.decision_function(X)
+        p = self.model.predict_proba(X)[:, 1].clip(1e-6, 1.0 - 1e-6)
+        return np.log(p / (1.0 - p))
+
+    def fit_calibration(self, X: pd.DataFrame, y: pd.Series) -> "MetaLabelingClassifier":
+        """Fit a sigmoid mapping on dated predictions withheld from the estimator."""
+        self.calibrator = LogisticRegression().fit(self._margin(X).reshape(-1, 1), y)
+        return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
-        """Return positive-class win probability p in [0, 1]."""
-        raise NotImplementedError("TODO (Member 2): Predict take-profit probability.")
+        if self.calibrator is None:
+            raise RuntimeError("Fit probability calibration before predicting probabilities.")
+        return self.calibrator.predict_proba(self._margin(X).reshape(-1, 1))[:, 1]
 
     @staticmethod
-    def evaluate(y_true: np.ndarray, y_prob: np.ndarray) -> dict[str, float]:
-        """Compute PR-AUC, ROC-AUC, Brier Score, and calibration curve bins."""
-        raise NotImplementedError("TODO (Member 2): Compute PR-AUC, ROC-AUC, and Brier Score.")
+    def evaluate(y_true: np.ndarray, y_prob: np.ndarray) -> dict:
+        y_true, y_prob = np.asarray(y_true), np.asarray(y_prob)
+        bins = np.minimum((y_prob * 10).astype(int), 9)
+        calibration = []
+        for bin_id in np.unique(bins):
+            mask = bins == bin_id
+            calibration.append(
+                {
+                    "prob_pred": float(y_prob[mask].mean()),
+                    "prob_true": float(y_true[mask].mean()),
+                    "count": int(mask.sum()),
+                }
+            )
+        both_classes = np.unique(y_true).size == 2
+        return {
+            "pr_auc": float(average_precision_score(y_true, y_prob)) if both_classes else None,
+            "roc_auc": float(roc_auc_score(y_true, y_prob)) if both_classes else None,
+            "brier_score": float(brier_score_loss(y_true, y_prob)) if len(y_true) else None,
+            "calibration_curve": calibration,
+        }
