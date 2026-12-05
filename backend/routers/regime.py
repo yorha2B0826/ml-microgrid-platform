@@ -1,6 +1,7 @@
+from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from backend.schemas import ElbowPoint, RegimeOverviewResponse, RegimePoint, RegimeScatterPoint
 
@@ -10,13 +11,15 @@ router = APIRouter(prefix="/regime")
 @router.get("/overview", response_model=RegimeOverviewResponse)
 def get_regime_overview(
     method: Literal["kmeans", "hierarchical", "dbscan", "gmm"] = "kmeans",
-    start_date: str | None = None,
-    end_date: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> RegimeOverviewResponse:
     """Return market regime timeline, PCA 2D scatter & SSE elbow curve (Week 1 mock)."""
     # TODO (Member 4): Load Member 1's regime_daily.parquet & regime_metrics.json.
-    _ = (start_date, end_date)
-    return RegimeOverviewResponse(
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(422, detail="start_date must not be later than end_date")
+
+    result = RegimeOverviewResponse(
         method=method,
         metrics={
             "silhouette_score": 0.48,
@@ -63,3 +66,11 @@ def get_regime_overview(
             ),
         ],
     )
+
+    def in_range(trading_day: str) -> bool:
+        day = date.fromisoformat(trading_day)
+        return (start_date is None or start_date <= day) and (end_date is None or day <= end_date)
+
+    result.timeline = [point for point in result.timeline if in_range(point.date)]
+    result.scatter_2d = [point for point in result.scatter_2d if in_range(point.date)]
+    return result

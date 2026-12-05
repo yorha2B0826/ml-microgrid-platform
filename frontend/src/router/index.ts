@@ -7,7 +7,7 @@ import DiagnoseView from "@/views/DiagnoseView.vue";
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", redirect: "/regime" },
+    { path: "/", redirect: "/backtest" },
     { path: "/regime", name: "regime", component: RegimeView },
     { path: "/factors", name: "factors", component: FactorsView },
     { path: "/backtest", name: "backtest", component: BacktestView },

@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, Float, Integer, String, Text, create_engine
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from backend.config import settings
@@ -25,6 +25,16 @@ class BacktestRecord(Base):
     metrics_json: Mapped[str] = mapped_column(Text, nullable=False)
     elapsed_ms: Mapped[float] = mapped_column(Float, nullable=False)
     note: Mapped[str] = mapped_column(String(200), default="")
+
+
+class BacktestSnapshot(Base):
+    """Stores the original output separately from list metadata."""
+
+    __tablename__ = "backtest_snapshots"
+
+    run_id: Mapped[int] = mapped_column(ForeignKey("backtest_records.id"), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(10), nullable=False)
+    result_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}

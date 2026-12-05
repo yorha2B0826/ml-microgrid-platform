@@ -17,7 +17,7 @@ def diagnose_stock(
     # TODO (Member 4): Wire preloaded PCA/Clustering + Alpha/Meta + RL Q-Table & SHAP.
     return DiagnoseResponse(
         symbol=symbol,
-        name="贵州茅台",
+        name="贵州茅台" if symbol.lower() == "sh.600519" else "演示标的",
         trade_date=trade_date,
         regime={"regime_id": 0, "regime_label": "低波慢牛", "pca_x": -1.12, "pca_y": 0.45},
         alpha={"score": 1.42, "rank_pct": 0.94, "selected": True},
