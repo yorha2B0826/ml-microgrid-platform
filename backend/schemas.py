@@ -1,5 +1,6 @@
 """Pydantic schemas aligned with docs/API_SPEC.md (Unsupervised + Supervised + RL)."""
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -98,13 +99,26 @@ class EpisodeRewardPoint(BaseModel):
 
 
 class BacktestResponse(BaseModel):
-    run_id: int | None = None
+    run_id: int
     elapsed_ms: float
     rl_policy: str
+    mode: Literal["mock", "live"]
+    created_at: datetime
+    params: BacktestRequest
     metrics: dict[str, float]
     curves: dict[str, list[float | str]]
     q_table_heatmap: list[QTableRow] = Field(default_factory=list)
     episode_rewards: list[EpisodeRewardPoint] = Field(default_factory=list)
+
+
+class BacktestHistoryItem(BaseModel):
+    run_id: int
+    created_at: datetime
+    elapsed_ms: float
+    params: BacktestRequest
+    metrics: dict[str, float]
+    has_snapshot: bool
+    mode: Literal["mock", "live"] | None
 
 
 class ShapFeatureItem(BaseModel):

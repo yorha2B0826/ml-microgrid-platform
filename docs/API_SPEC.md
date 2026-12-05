@@ -52,6 +52,8 @@
   - `rl_policy`: `q_learning` | `sarsa` | `rule` | `full_invest`
 - 响应字段：
   - `run_id`: 回测任务 ID（持久化至 SQLite）
+  - `created_at`: UTC 运行时间；`params`: 保存的完整请求参数
+  - `rl_policy`: 实际使用的仓位策略；`mode`: `mock` 或 `live`（当前为 `mock`）
   - `elapsed_ms`: 接口执行耗时（目标 < 1500ms）
   - `metrics`: `{ annual_return, benchmark_return, excess_return, sharpe, sortino, max_drawdown, calmar, annual_turnover, avg_position }`
   - `curves`: `{ dates, strategy_nav, benchmark_nav, excess_nav, drawdown, position_ratio }`
@@ -59,7 +61,11 @@
   - `episode_rewards`: `[{ episode, reward }]`（RL 训练收敛曲线）
 
 - `GET /api/v1/backtest/history`
-  - 返回最近的回测参数与指标记录列表，用于前端做四组消融实验对比。
+  - 返回最近的回测参数与指标记录列表，按运行编号倒序；`limit` 默认 20，可取 1–100。
+  - 列表不含曲线；`has_snapshot` 表示能否恢复，旧记录的 `mode` 为 `null`。
+- `GET /api/v1/backtest/history/{run_id}`
+  - 返回运行时保存的完整响应，包括曲线、Q-Table 与训练奖励，不重新运行。
+  - 缺少快照的旧记录返回 `404 snapshot_unavailable`；不存在的编号返回 `404 run_not_found`。
 
 ## 5. 三模型联合诊断页（实时推理）
 - `GET /api/v1/diagnose/{symbol}?trade_date=YYYY-MM-DD&rl_policy=q_learning`
