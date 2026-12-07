@@ -168,7 +168,14 @@ def load_regime_table(
     panic_position_cap: float = 0.40,
 ) -> tuple[pd.DataFrame, str]:
     """Load Member 1's unsupervised regime table if available, else build leak-free proxy."""
-    target_regime_path = regime_path or (REPORTS_DIR / "regime_daily.parquet")
+    if regime_path is not None:
+        target_regime_path = regime_path
+    else:
+        method_file = REPORTS_DIR / f"regime_daily_{regime_model}.parquet"
+        default_file = REPORTS_DIR / "regime_daily.parquet"
+        target_regime_path = (
+            method_file if regime_model != "kmeans" and method_file.exists() else default_file
+        )
     if target_regime_path.exists():
         df = pd.read_parquet(target_regime_path)
         df["date"] = pd.to_datetime(df["date"])
@@ -764,9 +771,23 @@ def _prepare_daily_frame(
         full_regime_df = regime_df
         reg = regime_df.copy()
         reg["date"] = pd.to_datetime(reg["date"])
-        daily = daily.merge(reg[["date", "regime_id", "position_cap"]], on="date", how="left")
-        daily["regime_id"] = daily["regime_id"].ffill().bfill().fillna(1).astype(int)
-        daily["position_cap"] = daily["position_cap"].ffill().bfill().fillna(0.7).astype(float)
+        if resolved_source == "unsupervised":
+            # Strictly align to the common OOF date intersection; never backfill future regimes.
+            min_reg_date = reg["date"].min()
+            daily = daily.loc[daily["date"] >= min_reg_date].reset_index(drop=True)
+            daily = daily.merge(reg[["date", "regime_id", "position_cap"]], on="date", how="left")
+            daily["regime_id"] = daily["regime_id"].ffill().fillna(1).astype(int)
+            daily["position_cap"] = daily["position_cap"].ffill().fillna(0.7).astype(float)
+            # Recompute holdout split indices on the aligned common OOF span
+            n_aligned = len(daily)
+            train_end_idx = max(10, int(round(n_aligned * params.train_ratio)))
+            test_start_idx = min(n_aligned - 5, train_end_idx + embargo)
+            if test_start_idx <= train_end_idx and embargo > 0:
+                train_end_idx = max(10, test_start_idx - embargo)
+        else:
+            daily = daily.merge(reg[["date", "regime_id", "position_cap"]], on="date", how="left")
+            daily["regime_id"] = daily["regime_id"].ffill().bfill().fillna(1).astype(int)
+            daily["position_cap"] = daily["position_cap"].ffill().bfill().fillna(0.7).astype(float)
 
     return daily, full_regime_df, resolved_source, train_end_idx, test_start_idx
 
