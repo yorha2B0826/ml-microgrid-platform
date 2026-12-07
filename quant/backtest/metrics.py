@@ -13,6 +13,7 @@ def compute_portfolio_metrics(
     strategy_returns: pd.Series,
     benchmark_returns: pd.Series,
     daily_turnover: pd.Series | None = None,
+    positions: pd.Series | None = None,
     risk_free_rate: float = 0.02,
 ) -> dict[str, float]:
     """Compute Annual Return, Excess Return, Sharpe, Sortino, Max Drawdown, Calmar, Turnover."""
@@ -54,6 +55,9 @@ def compute_portfolio_metrics(
         if daily_turnover is not None and len(daily_turnover) > 0
         else 0.0
     )
+    avg_position = (
+        float(positions.mean()) if positions is not None and len(positions) > 0 else 1.0
+    )
 
     return {
         "annual_return": round(annual_return, 4),
@@ -64,4 +68,38 @@ def compute_portfolio_metrics(
         "max_drawdown": round(max_drawdown, 4),
         "calmar": round(calmar, 4),
         "annual_turnover": round(annual_turnover, 4),
+        "avg_position": round(avg_position, 4),
+    }
+
+
+def compute_cliff_diagnostics(
+    drawdown_magnitude: np.ndarray | pd.Series,
+    cliff_threshold: float = 0.08,
+) -> dict[str, int | float | bool]:
+    """Compute drawdown-cliff breach counts and dwell time (default >= 8% danger cliff).
+
+    `drawdown_magnitude` accepts either positive magnitudes (0.08) or negative curves (-0.08).
+    """
+    dd = np.abs(np.asarray(drawdown_magnitude, dtype=float))
+    if len(dd) == 0:
+        return {
+            "cliff_threshold": float(cliff_threshold),
+            "ever_breached": False,
+            "breach_count": 0,
+            "cliff_days": 0,
+            "cliff_day_ratio": 0.0,
+            "first_breach_day": -1,
+        }
+    in_cliff = dd >= float(cliff_threshold)
+    prev_in = np.concatenate(([False], in_cliff[:-1]))
+    entries = in_cliff & (~prev_in)
+    breach_indices = np.flatnonzero(entries)
+    cliff_days = int(np.sum(in_cliff))
+    return {
+        "cliff_threshold": float(cliff_threshold),
+        "ever_breached": bool(cliff_days > 0),
+        "breach_count": int(len(breach_indices)),
+        "cliff_days": cliff_days,
+        "cliff_day_ratio": round(cliff_days / len(dd), 4),
+        "first_breach_day": int(breach_indices[0]) if len(breach_indices) > 0 else -1,
     }

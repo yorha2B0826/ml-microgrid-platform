@@ -113,7 +113,7 @@ def clean_market_panel(raw_df: pd.DataFrame) -> pd.DataFrame:
     df["pre_close"] = np.where(prev_close_adj > 0, prev_close_adj, df["pre_close"])
     df["daily_ret"] = np.where(df["pre_close"] > 0, df["close"] / df["pre_close"] - 1.0, np.nan)
 
-    # T+1 execution prices & tradability checks
+    # T+1 execution prices & separated close-eligibility vs open-execution checks
     df["next_open"] = grp["open"].shift(-1)
     df["next_vwap"] = grp["vwap"].shift(-1)
     next_volume = grp["volume"].shift(-1)
@@ -125,18 +125,30 @@ def clean_market_panel(raw_df: pd.DataFrame) -> pd.DataFrame:
             for sym, st in zip(df["symbol"], df["is_st"], strict=True)
         ]
     )
-    # Check if next day opens at limit-up (cannot buy) or limit-down (cannot sell easily)
+    # Check if next day opens at limit-up (cannot buy) or limit-down (cannot sell)
     next_open_ret = np.where(df["close"] > 0, df["next_open"] / df["close"] - 1.0, 0.0)
     next_hit_limit_up = next_open_ret >= (limit_ratio - 0.003)
     next_hit_limit_down = next_open_ret <= -(limit_ratio - 0.003)
 
+    # Strictly observable at T close (for candidate ranking)
+    df["close_eligible"] = (df["tradestatus"] == 1) & (df["volume"] > 0)
+    # Strictly observable at T+1 opening auction (NO next-day full-day volume peek)
+    df["can_buy_next_open"] = (
+        (next_tradestatus == 1) & df["next_open"].gt(0) & (~next_hit_limit_up)
+    )
+    df["can_sell_next_open"] = (
+        (next_tradestatus == 1) & df["next_open"].gt(0) & (~next_hit_limit_down)
+    )
+    # Causal daily return decomposition (T close knows open_t -> close_t and close_{t-1} -> open_t)
+    df["intraday_ret"] = np.where(df["open"] > 0, df["close"] / df["open"] - 1.0, 0.0)
+    df["overnight_ret"] = np.where(df["pre_close"] > 0, df["open"] / df["pre_close"] - 1.0, 0.0)
+
+    # Legacy combined flag retained for backward compatibility with upstream modules
     df["is_tradable"] = (
-        (df["tradestatus"] == 1)
-        & (df["volume"] > 0)
-        & (next_tradestatus == 1)
+        df["close_eligible"]
+        & df["can_buy_next_open"]
+        & df["can_sell_next_open"]
         & (next_volume > 0)
-        & (~next_hit_limit_up)
-        & (~next_hit_limit_down)
     )
 
     # Realizable T+1 open-to-open forward returns (strictly label columns, NEVER features)

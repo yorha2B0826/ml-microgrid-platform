@@ -87,6 +87,18 @@ uv run --locked --with matplotlib python -m scripts.train_supervised
 - `artifacts/models/` 的模型文件取自最后一个验证折，可用于该折及后续日期的推理。历史分数使用逐折样本外产物。`supervised_diagnostic_example.json` 中的 SHAP 解释的是 LightGBM 预测分数，图表在 `artifacts/reports/supervised_figures/`。
 - 五分组使用不重叠的 5 个交易日持有期，展示毛收益和 Q5−Q1 研究对照。三重障碍以 T+1 开盘入场，T+2 起检查退出，同日日内双触碰按止损优先。样本使用数据包提供的成分股名单快照。
 
+### 独立运行强化学习与回测模块
+
+在完成监督学习产物（`artifacts/reports/alpha_oof_scores.parquet`）导出后，运行：
+
+```bash
+uv run --locked --with matplotlib python -m scripts.train_rl
+```
+
+- 默认优先加载成员 1 的 `artifacts/reports/regime_daily.parquet`；若暂未生成，则基于 `data/features/macro_features.parquet` 构建严格按折因果拟合的临时 Proxy 状态并在报告中标注 `regime_source="proxy"`。
+- 训练与测试共用日级严格因果结算（$T$ 日收盘盯市决策 → $T+1$ 日开盘按竞价可成交性撮合，不读取次日全日成交量或隔夜未来价），按季度（63 交易日）滚动 Walk-Forward 输出 5 策略消融（Q-Learning、SARSA、同频规则控仓、30% 恒仓基线、满仓）、预热启动开关对照与配对随机种子探索对照（$\epsilon=0$ vs $\epsilon=0.10$）。
+- 导出产物位于 `artifacts/models/rl_{q_learning,sarsa}.joblib`、`artifacts/reports/rl_ablation_report.json` 及 `artifacts/reports/rl_figures/`。
+
 ## 4. 四人两周协作分工 (12/2 – 12/15)
 
 | 成员 | 负责核心范式 | 负责目录 | 第 1 周目标 (12/2 – 12/8) | 第 2 周目标 (12/9 – 12/15) |
