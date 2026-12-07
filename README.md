@@ -71,6 +71,17 @@ make dev-backend    # http://localhost:8000 (Swagger: /docs)
 make dev-frontend   # http://localhost:5173
 ```
 
+### 独立运行无监督学习模块
+
+从团队数据包取出 `data/features/macro_features.parquet`，放到仓库内的同名路径。在项目根目录使用 Python 3.12 和 uv 依次运行：
+
+```bash
+uv run --locked python -m scripts.train_regime
+uv run --locked --with matplotlib python -m scripts.plot_regime
+```
+
+第一条命令将 PCA 和四种聚类模型保存到 `artifacts/models/`，将四份每日状态表及 `regime_metrics.json` 保存到 `artifacts/reports/`。成员 3 使用的默认 K-Means 表为 `artifacts/reports/regime_daily.parquet`。第二条命令按算法分别生成四张 PCA 散点图（`02_pca_<method>.png`），并生成四算法对照图、K-Means 选 K 图与指标比较图，保存在 `artifacts/reports/regime_figures/`。
+
 ### 独立运行监督学习模块
 
 在仓库根目录使用 Python 3.12。团队数据包位于仓库的上一级目录时，可以直接使用里面的因子和行情：
