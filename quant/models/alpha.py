@@ -30,19 +30,35 @@ class AlphaPredictor:
         self.model = None
         self.feature_cols: list[str] = []
 
-    def fit(self, X: pd.DataFrame, y: pd.Series) -> "AlphaPredictor":
-        """Fit linear baseline (Ridge/ElasticNet) or tree ensemble (GBDT/LightGBM)."""
+    def fit(
+        self,
+        X: pd.DataFrame,
+        y: pd.Series,
+        sample_weight: np.ndarray | None = None,
+    ) -> "AlphaPredictor":
+        """Fit linear baseline (Ridge/ElasticNet) or regularized tree ensemble (GBDT/LightGBM)."""
         estimators = {
-            "ridge": Ridge(alpha=10.0),
-            "elasticnet": ElasticNet(alpha=0.0001, l1_ratio=0.25),
+            "ridge": Ridge(alpha=100.0),
+            "elasticnet": ElasticNet(alpha=0.0005, l1_ratio=0.25),
             "gbdt": GradientBoostingRegressor(
-                n_estimators=80, max_depth=2, min_samples_leaf=100, random_state=self.random_state
+                n_estimators=80,
+                learning_rate=0.04,
+                max_depth=2,
+                min_samples_leaf=150,
+                subsample=0.8,
+                random_state=self.random_state,
             ),
             "lightgbm": LGBMRegressor(
-                n_estimators=100,
-                learning_rate=0.04,
-                num_leaves=15,
-                min_child_samples=150,
+                n_estimators=80,
+                learning_rate=0.03,
+                num_leaves=7,
+                max_depth=3,
+                min_child_samples=200,
+                colsample_bytree=0.7,
+                subsample=0.8,
+                subsample_freq=1,
+                reg_alpha=1.0,
+                reg_lambda=10.0,
                 random_state=self.random_state,
                 n_jobs=4,
                 verbosity=-1,
@@ -53,7 +69,11 @@ class AlphaPredictor:
         self.model = make_pipeline(
             imputer.set_output(transform="pandas"), estimators[self.model_type]
         )
-        self.model.fit(X, y)
+        fit_kwargs = {}
+        if sample_weight is not None:
+            est_step_name = self.model.steps[-1][0]
+            fit_kwargs[f"{est_step_name}__sample_weight"] = sample_weight
+        self.model.fit(X, y, **fit_kwargs)
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:

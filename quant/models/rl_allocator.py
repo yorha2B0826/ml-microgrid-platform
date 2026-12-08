@@ -21,6 +21,7 @@ import joblib
 import numpy as np
 
 RLAlgorithm = Literal["q_learning", "sarsa"]
+RLRepresentation = Literal["tabular", "factored"]
 
 REGIME_NAMES = ("低波慢牛", "高波震荡", "恐慌下跌")
 SIGNAL_NAMES = ("弱信号", "中信号", "强信号")
@@ -374,7 +375,15 @@ class PortfolioRiskEnv:
 
 
 class TabularRLAllocator:
-    """Tabular Q-Learning (Off-Policy) and SARSA (On-Policy) dynamic exposure controller."""
+    """Q-Learning (Off-Policy) and SARSA (On-Policy) dynamic exposure controller.
+
+    Supports two state-action value representations projected onto the same 27x4 Q-Table:
+    - `"tabular"`: Classic 27x4 lookup table (108 independent parameters).
+    - `"factored"`: Additive coarse-coding / tile-coding linear approximation
+      `Q(r, s, d, a) = w_bias[a] + w_R[r, a] + w_S[s, a] + w_D[d, a]` (40 shared parameters,
+      Sutton & Barto §9.5 / §10.1) with optimistic bias initialization, Robbins-Monro
+      step-size annealing, and uniform per-episode Ridge L2 shrinkage on state offsets.
+    """
 
     def __init__(
         self,
@@ -387,6 +396,10 @@ class TabularRLAllocator:
         episodes: int = 150,
         random_state: int = 42,
         n_seeds: int = 1,
+        representation: RLRepresentation = "tabular",
+        l2_reg: float = 0.02,
+        q_init: float = 0.02,
+        lr_decay: float = 0.01,
     ) -> None:
         self.algorithm = algorithm
         self.actions = actions
@@ -399,6 +412,10 @@ class TabularRLAllocator:
         self.episodes = episodes
         self.random_state = random_state
         self.n_seeds = max(1, int(n_seeds))
+        self.representation: RLRepresentation = representation
+        self.l2_reg = max(0.0, float(l2_reg))
+        self.q_init = float(q_init)
+        self.lr_decay = max(0.0, float(lr_decay))
         self.q_table = np.zeros((self.n_states, self.n_actions), dtype=float)
         self.episode_rewards: list[float] = []
         self.state_visit_counts = np.zeros(self.n_states, dtype=int)
@@ -697,6 +714,351 @@ class TabularRLAllocator:
             np.asarray(visit_counts, dtype=int),
         )
 
+    def _fit_single_seed_factored(
+        self, envs: Sequence[PortfolioRiskEnv], seed: int
+    ) -> tuple[np.ndarray, list[float], np.ndarray]:
+        """Semi-gradient Q-Learning / SARSA with additive factored coarse-coding (10xA)."""
+        rng = np.random.default_rng(seed)
+        n_states = self.n_states
+        n_actions = self.n_actions
+        # Weight table rows: 0=bias, 1..3=regime, 4..6=signal_bin, 7..9=dd_bin
+        w_tbl = [[0.0] * n_actions for _ in range(10)]
+        q_init = float(self.q_init)
+        for a_idx in range(n_actions):
+            w_tbl[0][a_idx] = q_init
+        visit_counts = [0] * n_states
+        rewards: list[float] = []
+
+        env_specs = []
+        for env in envs:
+            env_specs.append(
+                (
+                    env.causal_mode,
+                    env.decision_step,
+                    [float(x) for x in env.portfolio_returns],
+                    [float(x) for x in env.overnight_returns]
+                    if env.overnight_returns is not None
+                    else None,
+                    [float(x) for x in env.intraday_returns]
+                    if env.intraday_returns is not None
+                    else None,
+                    [int(np.clip(x, 0, 2)) for x in env.regime_ids],
+                    [int(np.clip(x, 0, 2)) for x in env.signal_bins],
+                    [float(x) for x in env.underlying_turnover]
+                    if env.underlying_turnover is not None
+                    else None,
+                    float(env.cost_bps) / 10000.0,
+                    float(env.drawdown_penalty),
+                    float(env.cliff_threshold),
+                    float(env.dd_thresholds[0]),
+                    float(env.dd_thresholds[1]),
+                    env.n_steps,
+                )
+            )
+        n_envs = len(env_specs)
+        actions = [float(a) for a in self.actions]
+        alpha0 = float(self.alpha)
+        lr_decay = float(self.lr_decay)
+        gamma = float(self.gamma)
+        l2_keep = 1.0 - float(self.l2_reg)
+        is_q_learning = self.algorithm == "q_learning"
+        episodes = self.episodes
+        eps_start = float(self.epsilon_start)
+        eps_delta = float(self.epsilon_end) - eps_start
+
+        for ep in range(episodes):
+            (
+                causal_mode,
+                dec_step,
+                port_rets,
+                ov_rets,
+                in_rets,
+                regimes,
+                sig_bins,
+                stock_turns,
+                cost_rate,
+                dd_pen,
+                cliff_thr,
+                dd_t0,
+                dd_t1,
+                n_steps,
+            ) = env_specs[ep % n_envs]
+
+            frac = ep / max(1, episodes - 1)
+            epsilon = eps_start + frac * eps_delta
+            lr = alpha0 / (1.0 + lr_decay * ep)
+
+            rand_u = rng.random(n_steps + 2)
+            rand_a = rng.integers(0, n_actions, size=n_steps + 2)
+            r_ptr = 0
+
+            nav = 1.0
+            peak_nav = 1.0
+            prev_dd = 0.0
+            prev_weight = 0.0
+
+            r0 = regimes[0]
+            s0 = sig_bins[0]
+            d0 = 0
+            wb = w_tbl[0]
+            wr = w_tbl[1 + r0]
+            ws = w_tbl[4 + s0]
+            wd = w_tbl[7 + d0]
+            if rand_u[r_ptr] < epsilon:
+                action = int(rand_a[r_ptr])
+            else:
+                action = 0
+                best_v = wb[0] + wr[0] + ws[0] + wd[0]
+                for idx in range(1, n_actions):
+                    v = wb[idx] + wr[idx] + ws[idx] + wd[idx]
+                    if v > best_v:
+                        best_v = v
+                        action = idx
+            r_ptr += 1
+
+            total_reward = 0.0
+            if not causal_mode:
+                for t in range(n_steps):
+                    visit_counts[r0 * 9 + s0 * 3 + d0] += 1
+                    weight = actions[action]
+                    exp_turn = abs(weight - prev_weight)
+                    if stock_turns is not None:
+                        min_w = weight if weight < prev_weight else prev_weight
+                        turnover = exp_turn + 2.0 * min_w * stock_turns[t]
+                    else:
+                        turnover = exp_turn
+                    net_ret = weight * port_rets[t] - turnover * cost_rate
+
+                    mult = 1.0 + net_ret
+                    nav *= mult if mult > 1e-6 else 1e-6
+                    if nav > peak_nav:
+                        peak_nav = nav
+                    curr_dd = 1.0 - nav / peak_nav
+                    if curr_dd < 0.0:
+                        curr_dd = 0.0
+                    prev_ex = prev_dd - cliff_thr
+                    if prev_ex < 0.0:
+                        prev_ex = 0.0
+                    curr_ex = curr_dd - cliff_thr
+                    if curr_ex < 0.0:
+                        curr_ex = 0.0
+                    delta_dd = curr_ex - prev_ex
+                    if delta_dd < 0.0:
+                        delta_dd = 0.0
+
+                    step_reward = net_ret - dd_pen * delta_dd
+                    total_reward += step_reward
+
+                    prev_weight = weight
+                    prev_dd = curr_dd
+                    next_t = t + 1
+                    done = next_t >= n_steps
+                    idx_t = next_t if not done else n_steps - 1
+                    nr = regimes[idx_t]
+                    ns = sig_bins[idx_t]
+                    nd = 0 if prev_dd < dd_t0 else (1 if prev_dd < dd_t1 else 2)
+
+                    nwr = w_tbl[1 + nr]
+                    nws = w_tbl[4 + ns]
+                    nwd = w_tbl[7 + nd]
+                    if is_q_learning:
+                        if done:
+                            target = step_reward
+                            next_action = 0
+                        else:
+                            max_nq = wb[0] + nwr[0] + nws[0] + nwd[0]
+                            best_na = 0
+                            for idx in range(1, n_actions):
+                                v = wb[idx] + nwr[idx] + nws[idx] + nwd[idx]
+                                if v > max_nq:
+                                    max_nq = v
+                                    best_na = idx
+                            target = step_reward + gamma * max_nq
+                            if rand_u[r_ptr] < epsilon:
+                                next_action = int(rand_a[r_ptr])
+                            else:
+                                next_action = best_na
+                            r_ptr += 1
+                    else:
+                        if done:
+                            next_action = 0
+                            target = step_reward
+                        else:
+                            if rand_u[r_ptr] < epsilon:
+                                next_action = int(rand_a[r_ptr])
+                            else:
+                                next_action = 0
+                                best_v = wb[0] + nwr[0] + nws[0] + nwd[0]
+                                for idx in range(1, n_actions):
+                                    v = wb[idx] + nwr[idx] + nws[idx] + nwd[idx]
+                                    if v > best_v:
+                                        best_v = v
+                                        next_action = idx
+                            r_ptr += 1
+                            nq_a = (
+                                wb[next_action]
+                                + nwr[next_action]
+                                + nws[next_action]
+                                + nwd[next_action]
+                            )
+                            target = step_reward + gamma * nq_a
+
+                    cur_q = (
+                        wb[action]
+                        + w_tbl[1 + r0][action]
+                        + w_tbl[4 + s0][action]
+                        + w_tbl[7 + d0][action]
+                    )
+                    td_err = target - cur_q
+                    if td_err > 0.5:
+                        td_err = 0.5
+                    elif td_err < -0.5:
+                        td_err = -0.5
+                    gs = 0.25 * lr * td_err
+                    wb[action] += gs
+                    w_tbl[1 + r0][action] += gs
+                    w_tbl[4 + s0][action] += gs
+                    w_tbl[7 + d0][action] += gs
+
+                    r0, s0, d0, action = nr, ns, nd, next_action
+            else:
+                assert ov_rets is not None and in_rets is not None
+                t_curr = 0
+                last_idx = n_steps - 1
+                while t_curr < last_idx:
+                    visit_counts[r0 * 9 + s0 * 3 + d0] += 1
+                    target_w = actions[action]
+                    end_day = t_curr + dec_step
+                    if end_day > last_idx:
+                        end_day = last_idx
+
+                    step_reward = 0.0
+                    for day in range(t_curr + 1, end_day + 1):
+                        # Exact mirror of `settle_causal_day`
+                        nav_before = nav
+                        ov_mult = 1.0 + prev_weight * ov_rets[day]
+                        nav_open = nav_before * (ov_mult if ov_mult > 1e-6 else 1e-6)
+
+                        exp_turn = abs(target_w - prev_weight)
+                        if stock_turns is not None:
+                            min_w = target_w if target_w < prev_weight else prev_weight
+                            day_turn = exp_turn + 2.0 * min_w * stock_turns[day]
+                        else:
+                            day_turn = exp_turn
+                        cost_mult = 1.0 - day_turn * cost_rate
+                        nav_exec = nav_open * (cost_mult if cost_mult > 1e-6 else 1e-6)
+
+                        in_mult = 1.0 + target_w * in_rets[day]
+                        nav = nav_exec * (in_mult if in_mult > 1e-6 else 1e-6)
+                        day_ret = nav / nav_before - 1.0 if nav_before > 0.0 else 0.0
+
+                        if nav > peak_nav:
+                            peak_nav = nav
+                        curr_dd = 1.0 - nav / peak_nav if peak_nav > 0.0 else 0.0
+                        if curr_dd < 0.0:
+                            curr_dd = 0.0
+
+                        prev_ex = prev_dd - cliff_thr
+                        if prev_ex < 0.0:
+                            prev_ex = 0.0
+                        curr_ex = curr_dd - cliff_thr
+                        if curr_ex < 0.0:
+                            curr_ex = 0.0
+                        delta_dd = curr_ex - prev_ex
+                        if delta_dd < 0.0:
+                            delta_dd = 0.0
+
+                        step_reward += day_ret - dd_pen * delta_dd
+                        prev_dd = curr_dd
+                        prev_weight = target_w
+
+                    total_reward += step_reward
+                    t_curr = end_day
+                    done = t_curr >= last_idx
+                    nr = regimes[t_curr]
+                    ns = sig_bins[t_curr]
+                    nd = 0 if prev_dd < dd_t0 else (1 if prev_dd < dd_t1 else 2)
+
+                    nwr = w_tbl[1 + nr]
+                    nws = w_tbl[4 + ns]
+                    nwd = w_tbl[7 + nd]
+                    if is_q_learning:
+                        if done:
+                            target = step_reward
+                            next_action = 0
+                        else:
+                            max_nq = wb[0] + nwr[0] + nws[0] + nwd[0]
+                            best_na = 0
+                            for idx in range(1, n_actions):
+                                v = wb[idx] + nwr[idx] + nws[idx] + nwd[idx]
+                                if v > max_nq:
+                                    max_nq = v
+                                    best_na = idx
+                            target = step_reward + gamma * max_nq
+                            if rand_u[r_ptr] < epsilon:
+                                next_action = int(rand_a[r_ptr])
+                            else:
+                                next_action = best_na
+                            r_ptr += 1
+                    else:
+                        if done:
+                            next_action = 0
+                            target = step_reward
+                        else:
+                            if rand_u[r_ptr] < epsilon:
+                                next_action = int(rand_a[r_ptr])
+                            else:
+                                next_action = 0
+                                best_v = wb[0] + nwr[0] + nws[0] + nwd[0]
+                                for idx in range(1, n_actions):
+                                    v = wb[idx] + nwr[idx] + nws[idx] + nwd[idx]
+                                    if v > best_v:
+                                        best_v = v
+                                        next_action = idx
+                            r_ptr += 1
+                            nq_a = (
+                                wb[next_action]
+                                + nwr[next_action]
+                                + nws[next_action]
+                                + nwd[next_action]
+                            )
+                            target = step_reward + gamma * nq_a
+
+                    cur_q = (
+                        wb[action]
+                        + w_tbl[1 + r0][action]
+                        + w_tbl[4 + s0][action]
+                        + w_tbl[7 + d0][action]
+                    )
+                    td_err = target - cur_q
+                    if td_err > 0.5:
+                        td_err = 0.5
+                    elif td_err < -0.5:
+                        td_err = -0.5
+                    gs = 0.25 * lr * td_err
+                    wb[action] += gs
+                    w_tbl[1 + r0][action] += gs
+                    w_tbl[4 + s0][action] += gs
+                    w_tbl[7 + d0][action] += gs
+
+                    r0, s0, d0, action = nr, ns, nd, next_action
+
+            # Uniform per-episode Ridge L2 shrinkage on state-conditional offsets (rows 1..9)
+            if l2_keep < 1.0:
+                for row_i in range(1, 10):
+                    row_w = w_tbl[row_i]
+                    for a_idx in range(n_actions):
+                        row_w[a_idx] *= l2_keep
+
+            rewards.append(total_reward)
+
+        q_mat = np.zeros((n_states, n_actions), dtype=float)
+        w_arr = np.asarray(w_tbl, dtype=float)
+        for sid in range(n_states):
+            r, s, d = decode_state(sid)
+            q_mat[sid] = w_arr[0] + w_arr[1 + r] + w_arr[4 + s] + w_arr[7 + d]
+        return q_mat, rewards, np.asarray(visit_counts, dtype=int)
+
     def fit(
         self, env: PortfolioRiskEnv | Sequence[PortfolioRiskEnv]
     ) -> "TabularRLAllocator":
@@ -709,8 +1071,13 @@ class TabularRLAllocator:
         all_rewards = []
         total_visits = np.zeros(self.n_states, dtype=int)
 
+        fit_fn = (
+            self._fit_single_seed_factored
+            if self.representation == "factored"
+            else self._fit_single_seed
+        )
         for offset in range(self.n_seeds):
-            q_seed, r_seed, v_seed = self._fit_single_seed(envs, self.random_state + offset * 97)
+            q_seed, r_seed, v_seed = fit_fn(envs, self.random_state + offset * 97)
             q_tables.append(q_seed)
             all_rewards.append(r_seed)
             total_visits += v_seed

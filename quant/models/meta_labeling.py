@@ -4,6 +4,8 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
+from scipy.special import expit
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -116,14 +118,22 @@ class MetaLabelingClassifier:
         self.calibrator = None
         self.feature_cols: list[str] = []
 
-    def fit(self, X: pd.DataFrame, y: pd.Series) -> "MetaLabelingClassifier":
+    def fit(
+        self,
+        X: pd.DataFrame,
+        y: pd.Series,
+        sample_weight: np.ndarray | None = None,
+    ) -> "MetaLabelingClassifier":
         estimators = {
-            "lr": LogisticRegression(C=0.3, max_iter=1000, random_state=self.random_state),
-            "svm": LinearSVC(C=0.03, max_iter=5000, random_state=self.random_state),
+            "lr": LogisticRegression(C=0.05, max_iter=1000, random_state=self.random_state),
+            "svm": LinearSVC(
+                C=0.01, dual=False, max_iter=2000, random_state=self.random_state
+            ),
             "rf": RandomForestClassifier(
-                n_estimators=120,
-                max_depth=8,
-                min_samples_leaf=40,
+                n_estimators=100,
+                max_depth=6,
+                min_samples_leaf=80,
+                max_features="sqrt",
                 n_jobs=4,
                 random_state=self.random_state,
             ),
@@ -133,7 +143,11 @@ class MetaLabelingClassifier:
         if self.model_type in ("lr", "svm"):
             preprocessor.append(StandardScaler())
         self.model = make_pipeline(*preprocessor, estimators[self.model_type])
-        self.model.fit(X, y)
+        fit_kwargs = {}
+        if sample_weight is not None:
+            est_step_name = self.model.steps[-1][0]
+            fit_kwargs[f"{est_step_name}__sample_weight"] = sample_weight
+        self.model.fit(X, y, **fit_kwargs)
         self.calibrator = None
         return self
 
@@ -147,14 +161,33 @@ class MetaLabelingClassifier:
         return np.log(p / (1.0 - p))
 
     def fit_calibration(self, X: pd.DataFrame, y: pd.Series) -> "MetaLabelingClassifier":
-        """Fit a sigmoid mapping on dated predictions withheld from the estimator."""
-        self.calibrator = LogisticRegression().fit(self._margin(X).reshape(-1, 1), y)
+        """Fit a strictly monotonic sigmoid (Platt) mapping on held-out dated predictions."""
+        margins = np.asarray(self._margin(X), dtype=float)
+        labels = np.asarray(y, dtype=float)
+
+        def nll(params: np.ndarray) -> float:
+            slope, intercept = float(params[0]), float(params[1])
+            probs = expit(slope * margins + intercept).clip(1e-7, 1.0 - 1e-7)
+            loss = -float(np.mean(labels * np.log(probs) + (1.0 - labels) * np.log(1.0 - probs)))
+            return loss + 1e-4 * (slope - 1.0) ** 2
+
+        opt = minimize(
+            nll,
+            x0=np.array([0.5, 0.0], dtype=float),
+            bounds=[(0.05, 5.0), (-5.0, 5.0)],
+            method="L-BFGS-B",
+        )
+        self.calibrator = (float(opt.x[0]), float(opt.x[1]))
         return self
 
     def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
         if self.calibrator is None:
             raise RuntimeError("Fit probability calibration before predicting probabilities.")
-        return self.calibrator.predict_proba(self._margin(X).reshape(-1, 1))[:, 1]
+        margins = np.asarray(self._margin(X), dtype=float)
+        if isinstance(self.calibrator, tuple):
+            slope, intercept = self.calibrator
+            return np.asarray(expit(slope * margins + intercept), dtype=float)
+        return self.calibrator.predict_proba(margins.reshape(-1, 1))[:, 1]
 
     @staticmethod
     def evaluate(y_true: np.ndarray, y_prob: np.ndarray) -> dict:

@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quant.models.meta_labeling import apply_triple_barrier
+from quant.models.meta_labeling import MetaLabelingClassifier, apply_triple_barrier
 from quant.models.supervised import outer_splits, rank_candidates
 
 
@@ -70,3 +70,17 @@ def test_tied_alpha_scores_keep_a_deterministic_top_decile() -> None:
     ranked = rank_candidates(frame, "score")
     assert ranked.loc[ranked["alpha_selected"], "symbol"].tolist() == ["a", "b"]
     assert ranked["alpha_rank_pct"].iloc[0] == 1
+
+
+def test_platt_calibrator_is_strictly_monotonic_even_on_inverted_calibration_fold() -> None:
+    x_vals = np.linspace(-2.0, 2.0, 80)
+    X_train = pd.DataFrame({"f1": x_vals})
+    y_train = pd.Series((x_vals > 0.0).astype(int))
+    clf = MetaLabelingClassifier(model_type="lr", random_state=42).fit(X_train, y_train)
+    # Deliberately anti-correlated labels on a noisy calibration slice
+    y_cal_inverted = pd.Series((x_vals < 0.0).astype(int))
+    clf.fit_calibration(X_train, y_cal_inverted)
+    assert clf.calibrator is not None and clf.calibrator[0] >= 0.05
+    probs = clf.predict_proba(X_train)
+    assert np.all(np.diff(probs) > 0.0)
+    assert np.all((probs > 0.0) & (probs < 1.0))

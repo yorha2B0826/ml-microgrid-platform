@@ -51,6 +51,44 @@ def test_rl_learns_bull_vs_panic_exposure() -> None:
         assert len(agent.export_q_table_heatmap()) == 27
 
 
+def test_factored_rl_learns_bull_vs_panic_exposure() -> None:
+    rng = np.random.default_rng(11)
+    n_days = 400
+    regimes = np.array([0 if (i // 40) % 2 == 0 else 2 for i in range(n_days)])
+    signals = np.where(regimes == 0, 2, 0)
+    returns = np.where(
+        regimes == 0,
+        rng.normal(0.004, 0.006, size=n_days),
+        rng.normal(-0.008, 0.015, size=n_days),
+    )
+
+    for algo in ("q_learning", "sarsa"):
+        env = PortfolioRiskEnv(
+            portfolio_returns=returns,
+            regime_ids=regimes,
+            signal_bins=signals,
+            cost_bps=15.0,
+            drawdown_penalty=2.5,
+        )
+        agent = TabularRLAllocator(
+            algorithm=algo,
+            alpha=0.05,
+            gamma=0.85,
+            episodes=120,
+            random_state=42,
+            representation="factored",
+            l2_reg=0.02,
+            q_init=0.02,
+        ).fit(env)
+        rollout = agent.rollout_greedy(env)
+
+        bull_weight = rollout["weights"][regimes == 0].mean()
+        panic_weight = rollout["weights"][regimes == 2].mean()
+        assert bull_weight > panic_weight + 0.3
+        assert rollout["nav"][-1] > 1.0
+        assert len(agent.export_q_table_heatmap()) == 27
+
+
 def test_fastapi_three_paradigm_endpoints() -> None:
     with TestClient(app) as client:
         assert client.get("/api/v1/health").status_code == 200

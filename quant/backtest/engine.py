@@ -34,6 +34,7 @@ from quant.models.rl_allocator import (
     REGIME_NAMES,
     CausalRollingSignalBinner,
     PortfolioRiskEnv,
+    RLRepresentation,
     SignalConfidenceBinner,
     TabularRLAllocator,
     discretize_drawdown,
@@ -83,8 +84,12 @@ class BacktestParams:
     train_ratio: float = 0.60
     embargo_days: int = 1
     rl_episodes: int = 210
-    rl_alpha: float = DEFAULT_CONFIG.rl_learning_rate
-    rl_gamma: float = DEFAULT_CONFIG.rl_discount_gamma
+    rl_representation: RLRepresentation = "factored"
+    rl_alpha: float = 0.05
+    rl_gamma: float = 0.85
+    rl_l2_reg: float = 0.02
+    rl_q_init: float = 0.02
+    rl_lr_decay: float = 0.01
     rl_n_seeds: int = 3
     random_state: int = 42
     eval_epsilon: float = 0.0
@@ -976,6 +981,10 @@ def run_vectorized_backtest(
                 episodes=params.rl_episodes,
                 random_state=params.random_state + f_idx,
                 n_seeds=params.rl_n_seeds,
+                representation=params.rl_representation,
+                l2_reg=params.rl_l2_reg,
+                q_init=params.rl_q_init,
+                lr_decay=params.rl_lr_decay,
             ).fit(fold_envs)
 
         # Before entering day `f_te_start` open, decide at `f_te_start - 1` close if on schedule
@@ -1092,6 +1101,7 @@ def run_vectorized_backtest(
         "episode_rewards": episode_rewards,
         "metadata": {
             "evaluation_mode": "walk_forward" if use_walk_forward else "holdout",
+            "rl_representation": params.rl_representation,
             "regime_source": resolved_regime_source,
             "eval_epsilon": float(params.eval_epsilon),
             "train_start": train_start_str,

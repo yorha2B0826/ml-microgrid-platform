@@ -24,6 +24,17 @@ DEFAULT_META = "rf"
 KEY = ["date", "symbol"]
 TOP_PCT = 0.10
 SEED = 42
+ALPHA_DECAY_HALF_LIFE_DAYS = 30.0
+MACRO_CONTEXT_COLS = [
+    "rolling_vol_20d",
+    "rolling_vol_60d",
+    "trend_slope_20d",
+    "trend_slope_60d",
+    "drawdown_60d",
+    "market_breadth_5d",
+    "amount_pct_60d",
+]
+META_FEATURE_COLS = [*ALPHA_FACTOR_COLS, "raw_vol_20d", "log_market_cap", *MACRO_CONTEXT_COLS]
 
 
 @dataclass
@@ -85,6 +96,15 @@ def load_training_panel() -> tuple[pd.DataFrame, dict]:
         )
 
     panel = quotes.merge(factors, on=KEY, how="left", validate="one_to_one")
+    macro_path = FEATURES_DATA_DIR / "macro_features.parquet"
+    if macro_path.exists():
+        macro = pd.read_parquet(macro_path, columns=["date", *MACRO_CONTEXT_COLS])
+        macro["date"] = pd.to_datetime(macro["date"])
+        panel = panel.merge(macro, on="date", how="left")
+    else:
+        for col in MACRO_CONTEXT_COLS:
+            panel[col] = np.nan
+
     panel[ALPHA_FACTOR_COLS] = panel[ALPHA_FACTOR_COLS].replace([np.inf, -np.inf], np.nan)
     for column in ALPHA_FACTOR_COLS:
         if panel[column].notna().sum() == 0:
@@ -115,6 +135,9 @@ def load_training_panel() -> tuple[pd.DataFrame, dict]:
     panel["forward_return"] = panel["forward_return"].where(panel["is_tradable"])
     panel["target"] = panel["forward_return"].sub(
         panel.groupby("date")["forward_return"].transform("mean")
+    )
+    panel["target_winsor"] = panel.groupby("date")["target"].transform(
+        lambda s: s.clip(s.quantile(0.02), s.quantile(0.98)) if s.notna().any() else s
     )
     panel["eligible"] = (
         panel["tradestatus"].eq(1)
@@ -183,55 +206,59 @@ def rank_candidates(frame: pd.DataFrame, score_col: str) -> pd.DataFrame:
     return ranked
 
 
+def _time_decay_weights(dates: pd.Series, half_life_days: float) -> np.ndarray:
+    """Strictly in-sample exponential time-decay weights favoring recent market style."""
+    unique_dates = np.sort(dates.unique())
+    age_map = {day: len(unique_dates) - 1 - idx for idx, day in enumerate(unique_dates)}
+    ages = dates.map(age_map).to_numpy(dtype=float)
+    return np.power(0.5, ages / float(half_life_days))
+
+
 def _alpha_fit(panel: pd.DataFrame, model: AlphaModelType) -> AlphaPredictor:
-    samples = panel.loc[panel["eligible"] & panel["target"].notna()]
-    return AlphaPredictor(model, SEED).fit(samples[ALPHA_FACTOR_COLS], samples["target"])
-
-
-def _historical_candidates(panel: pd.DataFrame, cutoff: pd.Timestamp) -> pd.DataFrame:
-    """Generate the meta training cohort using predictions from earlier fitted Alpha models."""
-    split = PurgedWalkForwardSplitter(
-        train_days=252,
-        test_days=42,
-        purge_days=0,
-        embargo_days=DEFAULT_CONFIG.embargo_days,
+    y_col = "target_winsor" if "target_winsor" in panel.columns else "target"
+    samples = panel.loc[panel["eligible"] & panel[y_col].notna()]
+    weights = _time_decay_weights(samples["date"], ALPHA_DECAY_HALF_LIFE_DAYS)
+    return AlphaPredictor(model, SEED).fit(
+        samples[ALPHA_FACTOR_COLS], samples[y_col], sample_weight=weights
     )
-    candidates = []
-    for fold in split.split(panel["date"], panel["alpha_label_end"]):
-        alpha = _alpha_fit(panel.iloc[fold.train_idx], DEFAULT_ALPHA)
-        scores = panel.iloc[fold.test_idx].loc[lambda x: x["eligible"]].copy()
-        scores["score"] = alpha.predict(scores[ALPHA_FACTOR_COLS])
-        ranked = rank_candidates(scores, "score")
-        candidates.append(ranked.loc[ranked["alpha_selected"]])
-    if not candidates:
-        raise ValueError("No inner folds were available for meta-label training.")
-    history = pd.concat(candidates, ignore_index=True)
-    return history.loc[history["barrier_hit_date"].lt(cutoff)]
+
+
+def _historical_meta_samples(panel: pd.DataFrame, cutoff: pd.Timestamp) -> pd.DataFrame:
+    """Collect purged historical labeled observations strictly prior to `cutoff`."""
+    valid = panel.loc[
+        panel["eligible"]
+        & panel["meta_label"].notna()
+        & panel["barrier_hit_date"].lt(cutoff)
+    ].copy()
+    if valid.empty:
+        raise ValueError("No purged historical labeled samples available for meta training.")
+    return valid
 
 
 def _fit_meta_models(history: pd.DataFrame) -> tuple[dict[str, MetaLabelingClassifier], dict]:
     dates = history["date"].sort_values().unique()
     if len(dates) < 100:
-        raise ValueError("At least 100 dated candidate sessions are needed for meta training.")
-    train = history.loc[history["barrier_hit_date"].lt(dates[-84])]
+        raise ValueError("At least 100 dated sessions are needed for meta training.")
+    train = history.loc[history["barrier_hit_date"].lt(dates[-60])]
     calibration = history.loc[
-        history["date"].ge(dates[-84]) & history["barrier_hit_date"].lt(dates[-42])
+        history["date"].ge(dates[-60]) & history["barrier_hit_date"].lt(dates[-30])
     ]
-    selection = history.loc[history["date"].ge(dates[-42])]
+    selection = history.loc[history["date"].ge(dates[-30])]
     for name, frame in (("train", train), ("calibration", calibration), ("threshold", selection)):
         if frame.empty or (name != "threshold" and frame["meta_label"].nunique() != 2):
             raise ValueError(f"Insufficient outcome variation in the meta {name} window.")
 
+    feature_cols = [col for col in META_FEATURE_COLS if col in history.columns]
     models, thresholds = {}, {}
     net_return = selection["realized_return"].to_numpy() - (
         2 * DEFAULT_CONFIG.single_side_cost_bps / 10_000
     )
     for name in META_MODELS:
         model = MetaLabelingClassifier(name, SEED).fit(
-            train[ALPHA_FACTOR_COLS], train["meta_label"]
+            train[feature_cols], train["meta_label"]
         )
-        model.fit_calibration(calibration[ALPHA_FACTOR_COLS], calibration["meta_label"])
-        prob = model.predict_proba(selection[ALPHA_FACTOR_COLS])
+        model.fit_calibration(calibration[feature_cols], calibration["meta_label"])
+        prob = model.predict_proba(selection[feature_cols])
         choices = []
         for threshold in (0.0, 0.25, 0.35, 0.45, 0.50, 0.55, 0.65, 0.75):
             keep = prob >= threshold
@@ -243,6 +270,7 @@ def _fit_meta_models(history: pd.DataFrame) -> tuple[dict[str, MetaLabelingClass
         "meta_train_rows": len(train),
         "meta_calibration_rows": len(calibration),
         "meta_threshold_rows": len(selection),
+        "meta_feature_count": len(feature_cols),
         "meta_train_max_label_end": str(train["barrier_hit_date"].max().date()),
         "meta_calibration_start": str(calibration["date"].min().date()),
         "meta_calibration_max_label_end": str(calibration["barrier_hit_date"].max().date()),
@@ -262,12 +290,13 @@ def train_fold(panel: pd.DataFrame, fold: PurgedWalkForwardSplit) -> FoldResult:
         alpha_models[name] = alpha
     ranked = rank_candidates(test, ALPHA_SCORE_COLS[DEFAULT_ALPHA])
 
-    # Keep the complete session calendar for inner validation, before outer label purging.
+    # Keep the complete training session calendar, strictly purged by barrier_hit_date < test_start.
     historical = panel.loc[panel["date"].between(fold.train_start, fold.train_end)]
-    history = _historical_candidates(historical, fold.test_start)
+    history = _historical_meta_samples(historical, fold.test_start)
     meta_models, audit = _fit_meta_models(history)
+    meta_cols = [col for col in META_FEATURE_COLS if col in ranked.columns]
     for name, model in meta_models.items():
-        ranked[f"meta_prob_{name}"] = model.predict_proba(ranked[ALPHA_FACTOR_COLS])
+        ranked[f"meta_prob_{name}"] = model.predict_proba(ranked[meta_cols])
 
     ranked["meta_win_prob"] = ranked[f"meta_prob_{DEFAULT_META}"]
     ranked["fold"] = fold.fold

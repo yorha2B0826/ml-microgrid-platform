@@ -391,6 +391,12 @@ def main() -> None:
     )
     parser.add_argument("--episodes", type=int, default=210)
     parser.add_argument("--n-seeds", type=int, default=3)
+    parser.add_argument(
+        "--representation",
+        default="factored",
+        choices=["factored", "tabular"],
+        help="RL value representation: factored coarse-coding Ridge-TD (default) or raw tabular.",
+    )
     parser.add_argument("--no-meta", action="store_true", help="Disable meta-labeling filter.")
     parser.add_argument(
         "--pre-oof",
@@ -439,6 +445,7 @@ def main() -> None:
         rebalance_freq=args.rebalance_freq,
         hold_buffer_mult=args.hold_buffer_mult,
         rl_episodes=args.episodes,
+        rl_representation=args.representation,
         rl_n_seeds=args.n_seeds,
     )
 
