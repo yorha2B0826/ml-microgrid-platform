@@ -1,25 +1,30 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { api } from '../api/client'
+import { api, num, pct } from '../api/client'
 import { useResearch } from '../api/useResearch'
 
 const { data, error } = useResearch(api.profiles)
-const mode = ref<'kmeans' | 'dbscan'>('kmeans')
 </script>
 
 <template>
-  <header class="page-title">
-    <small>无监督学习 · 成员 1 & 成员 4</small>
-    <h1>充电会话画像</h1>
-    <p>TODO (成员 4)：基于 ResearchChart (ECharts) 渲染 PCA 二维散点图、K-Means/DBSCAN 指标卡片与验证参数扫表。</p>
-  </header>
-  <p v-if="error" class="error" role="alert">{{ error }}</p>
-  <section v-else-if="data" class="panel">
-    <div class="panel-header">
-      <h2>接口预览（/api/profiles/report）</h2>
-      <label>算法<select v-model="mode"><option value="kmeans">K-Means</option><option value="dbscan">DBSCAN</option></select></label>
+  <section class="panel">
+    <h2>成员 1：无监督学习（电网日负荷运行态发现）</h2>
+    <p v-if="data?.is_mock">当前展示为 Mock 占位数据，待成员 1 运行 <code>make train-profiles</code> 产出真实 <code>profiles.json</code> 后自动切换。TODO (成员 4)：补充 PCA 二维散点图与 K/DBSCAN 调参曲线。</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div v-if="data" class="scroll">
+      <table>
+        <thead><tr><th>簇名称</th><th>测试集天数</th><th>周末占比</th><th>均负荷 (MW)</th><th>均新能源 (MW)</th><th>均电价 (€)</th><th>日内价差 (€)</th></tr></thead>
+        <tbody>
+          <tr v-for="c in data.cluster_profiles_test" :key="c.cluster_id">
+            <th>{{ c.name }}</th>
+            <td>{{ c.test_days }}</td>
+            <td>{{ pct(c.weekend_share) }}</td>
+            <td>{{ num(c.mean_load_mw, 1) }}</td>
+            <td>{{ num(c.mean_renewable_mw, 1) }}</td>
+            <td>{{ num(c.mean_price_eur_mwh, 2) }}</td>
+            <td>{{ num(c.daily_price_spread_eur_mwh, 2) }}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-    <pre class="scroll">{{ JSON.stringify(data[mode], null, 2) }}</pre>
   </section>
-  <p v-else role="status">正在加载画像接口…</p>
 </template>

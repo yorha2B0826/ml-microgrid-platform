@@ -153,7 +153,7 @@ wheels = [
 ]
 
 [[package]]
-name = "ml-ev-charging-platform"
+name = "ml-microgrid-platform"
 version = "1.0.0"
 source = { virtual = "." }
 dependencies = [

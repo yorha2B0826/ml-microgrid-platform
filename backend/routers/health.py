@@ -1,20 +1,24 @@
+"""健康检查与数据集元信息路由。"""
+
 from fastapi import APIRouter, Request
 
-from backend.schemas import Health
-
-router = APIRouter(tags=["平台"])
+router = APIRouter(tags=["health"])
 
 
-@router.get("/health", response_model=Health)
-def health(request: Request):
-    service = request.app.state.charging
+@router.get("/health")
+def health(request: Request) -> dict:
+    svc = request.app.state.microgrid
     return {
-        "status": "ready",
-        "test_windows": len(service.replay_windows),
-        "model_stages": ["profiles", "prediction", "dispatch"],
+        "status": "ok",
+        "dataset_region": svc.dataset["region"],
+        "models_ready": {
+            "profiles": not svc.profiles.get("is_mock", False),
+            "prediction": not svc.prediction.get("is_mock", False),
+            "dispatch": not svc.dispatch.get("is_mock", False),
+        },
     }
 
 
 @router.get("/dataset")
-def dataset(request: Request):
-    return request.app.state.charging.dataset
+def dataset(request: Request) -> dict:
+    return request.app.state.microgrid.dataset

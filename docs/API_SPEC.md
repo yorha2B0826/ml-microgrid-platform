@@ -1,29 +1,43 @@
-# API 契约
+# 前后端与模型工件接口契约（API_SPEC）
 
-FastAPI 交互文档地址：`http://127.0.0.1:8002/docs`。
+所有后端接口统一挂载于 `/api` 前缀下，当 `artifacts/reports/*.json` 尚未生成时，后端自动返回同结构的 Mock 占位数据（带 `"is_mock": true` 标记）。
 
-| 方法 | 路径 | 用途 | 负责方 |
-| --- | --- | --- | --- |
-| GET | `/api/health` | 服务状态与测试窗数量 | 成员 4 |
-| GET | `/api/dataset` | 数据来源、SHA-256 校验和与 2019/2020/2021 划分统计 | 成员 1 & 4 |
-| GET | `/api/profiles/report` | PCA 散点、K-Means、DBSCAN 与验证集参数扫表 | 成员 1 & 4 |
-| GET | `/api/prediction/report` | 2020 扩展窗验证、2021 测试对比、AC/DC 分桩与课程模型表 | 成员 2 & 4 |
-| POST | `/api/prediction/session` | 插枪实时推理：预测短停风险、停留时长和实际交付量 | 成员 2 & 4 |
-| GET | `/api/dispatch/report` | 规则与 RL 策略测试对比、验证收敛曲线和线性规划上界 | 成员 3 & 4 |
-| GET | `/api/dispatch/replay/{window}?strategy=Q-learning` | 在指定测试周实时回放所选策略与 FIFO | 成员 3 & 4 |
-
-### 插枪推理请求示例
-
+## 1. `GET /api/health`
+返回服务健康状态及三大范式模型就绪情况：
 ```json
-{"arrival":"2021-08-11T10:00","device":"DC","declared_hours":1.5,"declared_kwh":12}
+{
+  "status": "ok",
+  "dataset_region": "DK_1 (Denmark West / Nord Pool)",
+  "models_ready": { "profiles": false, "prediction": false, "dispatch": false }
+}
 ```
 
-- `arrival` 使用站点本地无时区时间（`America/Los_Angeles`），传入带时区后缀返回 `422`；
-- `device` 取 `AC` 或 `DC`；`declared_hours`、`declared_kwh` 可省略或传 `null`；
-- 实际离场时刻与历史实际交付量不属于推理输入。
+## 2. `GET /api/dataset`
+始终返回 `data/raw/opsd_dk1_hourly.csv` 的真实统计：
+- `source_url`, `region`, `license`, `sha256`, `total_hours`, `start_local`, `end_local`, `negative_price_hours`, `price_range_eur_mwh`
+- `splits`: `{ train, validation, test }`，每项含 `start`, `end`, `hours`, `negative_price_hours`, `mean_price_eur_mwh`, `mean_load_mw`, `renewable_share`
 
-### 回放窗口约束
+## 3. `GET /api/profiles`（成员 1 产出 `artifacts/reports/profiles.json`）
+- `pca`: `{ explained_variance_ratio: number[], total_explained_variance: number }`
+- `kmeans`: `{ selected_k, sweep, val: { silhouette, davies_bouldin, calinski_harabasz }, test: { ... } }`
+- `dbscan`: `{ selected_eps, selected_min_samples, val: { silhouette, coverage, n_clusters }, test: { ..., noise_days } }`
+- `cluster_profiles_test`: 各簇测试集业务画像数组
+- `scatter_test`: 测试集 272 个完整日的 PCA 二维散点数组
 
-- 回放窗口以起始日（如 `2021-01-01`）为路径 ID，截止日不含在窗口内；
-- 每个 15 分钟时隙依次返回 `[power_kw, shortfall_kwh, tariff, connected]`；
-- 未知测试窗返回 `404`，未知策略返回 `422`。
+## 4. `GET /api/prediction`（成员 2 产出 `artifacts/reports/prediction.json`）
+- `high_price_classification`: `{ selected_model, selected_threshold, models: [{ model, val_auc, val_ap, val_f1, test_auc, test_ap, test_f1, test_brier }] }`
+- `price_regression`: `{ selected_model, models: [{ model, val_mae_eur_mwh, val_r2, test_mae_eur_mwh, test_rmse_eur_mwh, test_r2 }] }`
+- `net_load_regression`: `{ selected_model, models: [{ model, val_mae_mw, val_r2, test_mae_mw, test_rmse_mw, test_r2 }] }`
+- `sample_week_price_forecast`: 测试集典型一周真实电价与预测电价序列
+
+## 5. `GET /api/dispatch`（成员 3 产出 `artifacts/reports/dispatch.json`）
+- `recommended_algorithm`: 推荐强化学习策略名称
+- `recommended_gain_vs_fixed_tou_pct`, `recommended_gain_vs_threshold_pct`
+- `lp_oracle_upper_bound`: `{ val_net_profit_eur, test_net_profit_eur }`
+- `strategies`: 规则基线与三种 RL 算法在 `val` 与 `test` 上的收益、上限捕获率、等效循环数及单循环收益
+- `sample_week_trajectory`: 测试集典型高价差周 168h 电价、SOC 与充放电动作轨迹
+
+## 6. `POST /api/dispatch/simulate`
+实时单小时储能调度决策接口：
+- 请求体：`{ soc_mwh, hour, price_now_eur_mwh, roll_mean_24h_eur_mwh, pred_mean_6h_eur_mwh, pred_mean_24h_eur_mwh, algorithm? }`
+- 响应体：`{ is_mock, algorithm, state_id, action_id, action_name, power_mw }`

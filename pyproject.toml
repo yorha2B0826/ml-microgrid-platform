@@ -1,7 +1,7 @@
 [project]
-name = "ml-ev-charging-platform"
+name = "ml-microgrid-platform"
 version = "1.0.0"
-description = "ACN-Data charging behavior, arrival-time prediction and dispatch replay"
+description = "智能微电网风光功率预测与储能套利调度平台（无监督 + 监督 + 强化学习）"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi==0.136.3",

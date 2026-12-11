@@ -1,99 +1,111 @@
-"""Scaffold integrity tests for dataset, anti-leakage splits, stub contracts, and Mock API."""
+"""项目初始框架验收测试：验证真实 OPSD DK_1 数据、公共特征与物理仿真器、以及 FastAPI 契约接口。"""
 
-from datetime import date
+from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
-from charging.backtest.engine import Garage, episodes, evaluate, replay
-from charging.backtest.oracle import energy_upper_bound
-from charging.config import RAW_DATA
-from charging.data.source import Session, local_midnight, read_data
-from charging.features.sessions import context_features, input_features, profile_features
-from charging.models.profiles import train_profiles
-from charging.models.reference import train_supervised
-from charging.models.rl import empirical_value_iteration, train_td
-from charging.models.supervised import fit_arrival, run_supervised
-from charging.validation.time import available_before, split
+from microgrid.backtest.bess_env import (
+    evaluate_rule_policy,
+    make_rolling_threshold_rule,
+    make_weekly_episodes,
+    rolling_price_stats,
+    rule_fixed_tou,
+    rule_idle,
+)
+from microgrid.backtest.oracle import solve_lp_oracle
+from microgrid.config import EXPECTED_SHA256_PREFIX, TEST_YEAR
+from microgrid.data.opsd_loader import load_opsd_dk1
+from microgrid.features.grid_features import (
+    DAILY_FEATURE_NAMES,
+    SUPERVISED_FEATURE_NAMES,
+    build_daily_profiles,
+    build_multi_horizon_features,
+    build_supervised_features,
+)
+from microgrid.models.rl_arbitrage import train_rl_arbitrage
+from microgrid.models.supervised import train_supervised_models
+from microgrid.models.unsupervised import train_unsupervised_regimes
 
 
-@pytest.fixture(scope="module")
-def client():
-    with TestClient(create_app(serve_frontend=False)) as http:
-        yield http
+def test_real_opsd_dk1_dataset_integrity() -> None:
+    ds = load_opsd_dk1()
+    assert ds.sha256.startswith(EXPECTED_SHA256_PREFIX)
+    assert ds.n_hours == 50377
+    summary = ds.summary()
+    assert summary["negative_price_hours"] == 539
+    assert summary["splits"]["train"]["hours"] == 35051
+    assert summary["splits"]["validation"]["hours"] == 8758
+    assert summary["splits"]["test"]["hours"] == 6568
 
 
-def test_dataset_integrity_and_causal_time_split():
-    sessions, raw = read_data(RAW_DATA)
-    assert raw == 16117
-    assert len(sessions) > 16000
-    sets = split(sessions)
-    assert len(sets["train"]) == 10607
-    assert len(sets["validation"]) == 2475
-    assert len(sets["test"]) == 3034
-    start = date(2020, 7, 1)
-    assert all(
-        row.date < start and row.departure <= local_midnight(start)
-        for row in available_before(sessions, start)
-    )
-    assert max(x.departure for x in sets["train"]) <= min(x.arrival for x in sets["validation"])
-    assert max(x.departure for x in sets["validation"]) <= min(x.arrival for x in sets["test"])
+def test_common_feature_builders() -> None:
+    ds = load_opsd_dk1()
+    daily = build_daily_profiles(ds)
+    assert daily.features.shape[1] == len(DAILY_FEATURE_NAMES)
+    assert len(daily.day_keys) >= 2000
+
+    sup = build_supervised_features(ds)
+    assert sup.X.shape[1] == len(SUPERVISED_FEATURE_NAMES)
+    assert len(sup.y_price) == len(sup.y_net_load) == len(sup.y_high_price)
+
+    mh = build_multi_horizon_features(ds)
+    assert len(mh.y_mean_6h) == len(mh.y_mean_24h) == len(mh.decision_indices)
 
 
-def test_base_input_features_ignore_post_arrival_outcomes():
-    base = Session(10, 11, date(2020, 6, 12), 9.0, 4, 2.0, -1.0, -1.0, True)
-    changed = Session(10, 25, base.date, base.hour, base.weekday, 200.0, -1.0, -1.0, True)
-    feats_base = input_features([base])
-    feats_changed = input_features([changed])
-    assert feats_base.shape == (1, 7)
-    assert (feats_base == feats_changed).all()
+def test_bess_simulator_and_rule_baselines() -> None:
+    ds = load_opsd_dk1()
+    te_eps = make_weekly_episodes(ds, TEST_YEAR, TEST_YEAR)
+    assert len(te_eps) >= 35
+    roll_mean, roll_std = rolling_price_stats(ds.price_eur_mwh)
+
+    idle_res = evaluate_rule_policy(ds, te_eps, rule_idle)
+    tou_res = evaluate_rule_policy(ds, te_eps, rule_fixed_tou)
+    th_res = evaluate_rule_policy(ds, te_eps, make_rolling_threshold_rule(roll_mean, roll_std))
+
+    assert idle_res["net_profit_eur"] == 0.0
+    assert tou_res["net_profit_eur"] > 3000.0
+    assert th_res["net_profit_eur"] > 2500.0
 
 
-def test_unfinished_module_stubs_raise_not_implemented():
-    sample = Session(10, 12, date(2020, 6, 12), 9.0, 4, 8.0, 2.0, 10.0, False)
+def test_todo_placeholders_raise_not_implemented() -> None:
+    ds = load_opsd_dk1()
+    daily = build_daily_profiles(ds)
+    sup = build_supervised_features(ds)
+    mh = build_multi_horizon_features(ds)
+
     with pytest.raises(NotImplementedError):
-        profile_features([sample])
+        train_unsupervised_regimes(ds, daily)
     with pytest.raises(NotImplementedError):
-        context_features([sample])
+        train_supervised_models(ds, sup, mh)
     with pytest.raises(NotImplementedError):
-        train_profiles({}, 42)
+        train_rl_arbitrage(ds, ds.price_eur_mwh, ds.price_eur_mwh)
     with pytest.raises(NotImplementedError):
-        train_supervised({}, 42)
-    with pytest.raises(NotImplementedError):
-        fit_arrival([sample], 42)
-    with pytest.raises(NotImplementedError):
-        run_supervised({}, 42)
-    with pytest.raises(NotImplementedError):
-        empirical_value_iteration([], 42)
-    with pytest.raises(NotImplementedError):
-        train_td([], [], "Q-learning", 42, 10)
-    with pytest.raises(NotImplementedError):
-        energy_upper_bound(None)
-    with pytest.raises(NotImplementedError):
-        replay(None, 0)
-    with pytest.raises(NotImplementedError):
-        evaluate([], 0)
-    # Verify episodes() helper works and Garage methods are stubbed
-    eps = episodes([sample], date(2020, 6, 12), date(2020, 6, 13), [[8.0, 2.0, 1.0]])
-    assert len(eps) == 0 or isinstance(Garage(eps[0]), Garage)
+        solve_lp_oracle(ds, make_weekly_episodes(ds, TEST_YEAR, TEST_YEAR))
 
 
-def test_mock_api_endpoints_ready(client):
-    assert client.get("/api/health").json()["status"] == "ready"
-    dataset = client.get("/api/dataset").json()
-    assert dataset["raw"] == 16117
-    assert dataset["splits"]["test"]["sessions"] == 3034
-    assert client.get("/api/profiles/report").status_code == 200
-    assert client.get("/api/prediction/report").status_code == 200
-    pred = client.post(
-        "/api/prediction/session",
-        json={"arrival": "2021-08-11T10:00", "device": "DC", "declared_hours": 1.0, "declared_kwh": 8.0},
-    )
-    assert pred.status_code == 200
-    assert pred.json()["predicted_kwh"] >= 0
-    dispatch = client.get("/api/dispatch/report").json()
-    first_window = dispatch["strategies"]["FIFO"]["episodes"][0]["start"]
-    assert client.get(f"/api/dispatch/replay/{first_window}?strategy=Q-learning").status_code == 200
-    assert client.get("/api/dispatch/replay/unknown").status_code == 404
-    assert client.get(f"/api/dispatch/replay/{first_window}?strategy=invalid").status_code == 422
+def test_backend_api_contract_with_mock_fallback() -> None:
+    with TestClient(create_app(serve_frontend=False)) as client:
+        assert client.get("/api/health").status_code == 200
+        ds_resp = client.get("/api/dataset")
+        assert ds_resp.status_code == 200
+        assert ds_resp.json()["total_hours"] == 50377
+
+        assert client.get("/api/profiles").status_code == 200
+        assert client.get("/api/prediction").status_code == 200
+        assert client.get("/api/dispatch").status_code == 200
+
+        sim = client.post(
+            "/api/dispatch/simulate",
+            json={
+                "soc_mwh": 0.5,
+                "hour": 3,
+                "price_now_eur_mwh": -10.0,
+                "roll_mean_24h_eur_mwh": 25.0,
+                "pred_mean_6h_eur_mwh": 22.0,
+                "pred_mean_24h_eur_mwh": 28.0,
+            },
+        )
+        assert sim.status_code == 200
+        assert sim.json()["action_id"] == 0

@@ -1,284 +1,198 @@
-"""Application service layer with automatic Mock fallback for parallel development.
+"""应用服务层：自动衔接真实数据集与 Mock 占位，支持 4 人并行开发与一键切换真实模型。
 
-Owner: 成员 4（全栈工程与可视化部署）
+负责人：成员 4（全栈工程与可视化部署）
 
 并行开发机制：
-- 数据集划分（/api/dataset）直接读取 data/raw/acn_sessions.json 真实统计；
-- 当成员 1/2/3 尚未生成 artifacts/reports/*.json 与 artifacts/models/*.joblib 时，
-  自动返回符合 docs/API_SPEC.md 契约的 Mock 数据，供前端并行联调；
-- 当真实模型与报告落盘后，自动无缝切换为真实推理与回放。
+1. `/api/dataset` 始终直接读取 `data/raw/opsd_dk1_hourly.csv` 的真实统计数据；
+2. 当成员 1/2/3 尚未产出 `artifacts/reports/*.json` 或 `artifacts/models/*.joblib` 时，
+   自动返回严格符合 `docs/API_SPEC.md` 的 Mock 占位响应，前端可立即联调图表与交互；
+3. 当真实报告与 joblib 模型落盘后，自动无缝切换为真实实验结果与实时策略推理。
 """
 
-from datetime import UTC, datetime
+from __future__ import annotations
 
-import numpy as np
-
-from charging.artifacts import model, report
-from charging.backtest.engine import FAST_KW, PORT_KW, SITE_KW, STEP, episodes, replay
-from charging.config import MODELS, RAW_DATA, REPORTS, SEED
-from charging.data.source import DIGEST, END, SOURCE, START, TEST_FROM, VALID_FROM, Session, read_data
-from charging.models.supervised import policy_inputs, predict
-from charging.validation.time import horizon_dates, split
+from microgrid.artifacts import load_model, load_report
+from microgrid.backtest.bess_env import ACTION_MW, ACTION_NAMES
+from microgrid.config import MODELS, REPORTS
+from microgrid.data.opsd_loader import load_opsd_dk1
+from microgrid.models.rl_arbitrage import encode_rl_state
 
 
-def _build_dataset_summary(data, raw):
-    periods = {"train": (START, VALID_FROM), "validation": (VALID_FROM, TEST_FROM), "test": (TEST_FROM, END)}
+def _mock_profiles() -> dict:
+    """等待成员 1 交付 artifacts/reports/profiles.json 期间的占位数据。"""
     return {
-        "raw": raw,
-        "source": SOURCE,
-        "sha256": DIGEST,
-        "seed": SEED,
-        "generated_at": datetime.now(UTC).isoformat(),
-        "splits": {
-            name: {
-                "start": begin.isoformat(),
-                "end_exclusive": stop.isoformat(),
-                "sessions": len(data[name]),
-                "fast": sum(s.fast_charge for s in data[name]),
-                "declared": sum(s.declared_hours > 0 for s in data[name]),
-            }
-            for name, (begin, stop) in periods.items()
+        "is_mock": True,
+        "feature_names": ["day_night_ramp_ratio", "day_evening_diff_ratio", "daytime_load_share"],
+        "pca": {"explained_variance_ratio": [0.78, 0.21], "total_explained_variance": 0.99},
+        "kmeans": {
+            "selected_k": 2,
+            "sweep": [
+                {"k": 2, "val_silhouette": 0.60, "test_silhouette": 0.56},
+                {"k": 3, "val_silhouette": 0.44, "test_silhouette": 0.41},
+            ],
+            "val": {"silhouette": 0.60, "davies_bouldin": 0.55, "calinski_harabasz": 780.0},
+            "test": {"silhouette": 0.56, "davies_bouldin": 0.61, "calinski_harabasz": 540.0},
         },
-    }
-
-
-def _mock_profiles():
-    """Week-1 placeholder matching docs/API_SPEC.md until Member 1 delivers profiles.json."""
-    return {
-        "kmeans": {"silhouette": 0.45, "coverage": 1.0, "clusters": 2, "noise": 0, "k": 2},
-        "dbscan": {"silhouette": 0.42, "coverage": 0.88, "clusters": 2, "noise": 360, "eps": 0.25, "min_samples": 20},
-        "pca_variance": 0.82,
-        "k_trials": [
-            {"k": 2, "silhouette": 0.48, "coverage": 1.0, "clusters": 2, "noise": 0},
-            {"k": 3, "silhouette": 0.36, "coverage": 1.0, "clusters": 3, "noise": 0},
-        ],
-        "db_trials": [
-            {"eps": 0.2, "min_samples": 20, "silhouette": 0.44, "coverage": 0.88, "clusters": 2, "noise": 290},
-            {"eps": 0.3, "min_samples": 30, "silhouette": 0.40, "coverage": 0.91, "clusters": 2, "noise": 220},
-        ],
-        "means": [
-            {"label": 0, "count": 2000, "arrival": 11.2, "dwell": 3.8, "energy": 10.5},
-            {"label": 1, "count": 1034, "arrival": 17.4, "dwell": 1.5, "energy": 15.2},
-        ],
-        "points": [[-1.1, 0.3, 0, 0], [1.4, -0.4, 1, 1], [-0.8, 0.2, 0, -1]],
-    }
-
-
-def _mock_metric_block(auc, mae_e, mae_d):
-    return {
-        "classification": {
-            "auc": auc,
-            "ap": auc,
-            "f1": auc - 0.05,
-            "recall": auc - 0.04,
-            "precision": auc - 0.06,
-            "matrix": [[900, 432], [350, 1352]],
+        "dbscan": {
+            "selected_eps": 0.22,
+            "selected_min_samples": 30,
+            "val": {"silhouette": 0.65, "coverage": 0.89, "n_clusters": 2},
+            "test": {"silhouette": 0.62, "coverage": 0.88, "n_clusters": 2, "noise_days": 31},
         },
-        "energy": {"mae": mae_e, "r2": 0.25},
-        "duration": {"mae": mae_d, "r2": 0.20},
-    }
-
-
-def _mock_prediction():
-    """Week-1 placeholder matching docs/API_SPEC.md until Member 2 delivers prediction.json."""
-    return {
-        "selected": "TODO（等待成员 2 产出监督学习模型）",
-        "threshold": 0.35,
-        "positive_rate": 0.561,
-        "validation": {
-            "frozen": _mock_metric_block(0.79, 5.6, 2.6),
-            "rolling": _mock_metric_block(0.80, 5.5, 2.5),
-            "rolling_context": _mock_metric_block(0.82, 5.4, 2.4),
-        },
-        "test": {
-            "frozen": _mock_metric_block(0.74, 7.6, 3.0),
-            "same_history": _mock_metric_block(0.76, 7.2, 2.4),
-            "optimized": _mock_metric_block(0.86, 6.8, 1.8),
-        },
-        "groups": {
-            "ac": {"sessions": 2037, **_mock_metric_block(0.75, 4.8, 2.4)},
-            "dc": {"sessions": 997, **_mock_metric_block(0.55, 11.0, 0.45)},
-        },
-        "folds": [
-            {"month": "2020-01-01", "train": 10607, "validation": 822, "fast": 0, "metrics": None},
-            {"month": "2020-12-01", "train": 12881, "validation": 201, "fast": 108, "metrics": None},
-        ],
-        "roc": [[0.0, 0.0], [0.2, 0.8], [1.0, 1.0]],
-        "pr": [[0.0, 1.0], [0.8, 0.82], [1.0, 0.56]],
-        "course_models": [
+        "cluster_profiles_test": [
             {
-                "name": "随机森林（Mock 示例）",
-                "validation": _mock_metric_block(0.79, 5.6, 2.6)["classification"],
-                "test": _mock_metric_block(0.74, 7.6, 3.0)["classification"],
-            }
+                "cluster_id": 0,
+                "name": "工商业高爬坡运行日（Mock 示例）",
+                "test_days": 172,
+                "weekend_share": 0.0,
+                "mean_load_mw": 2477.0,
+                "mean_renewable_mw": 1650.0,
+                "mean_price_eur_mwh": 27.7,
+                "daily_price_spread_eur_mwh": 30.8,
+            },
+            {
+                "cluster_id": 1,
+                "name": "周末/公共假期平缓日（Mock 示例）",
+                "test_days": 100,
+                "weekend_share": 0.77,
+                "mean_load_mw": 2185.0,
+                "mean_renewable_mw": 1590.0,
+                "mean_price_eur_mwh": 17.5,
+                "daily_price_spread_eur_mwh": 25.0,
+            },
         ],
-        "course_selected": "随机森林（Mock 示例）",
+        "scatter_test": [
+            {"date": "2020-01-06", "pc1": 0.9, "pc2": 0.1, "kmeans_cluster": 0, "dbscan_cluster": 0, "is_weekend": False, "mean_load_mw": 2510.0, "mean_price_eur_mwh": 29.4},
+            {"date": "2020-01-11", "pc1": -1.2, "pc2": -0.2, "kmeans_cluster": 1, "dbscan_cluster": 1, "is_weekend": True, "mean_load_mw": 2120.0, "mean_price_eur_mwh": 16.2},
+        ],
     }
 
 
-def _mock_dispatch(windows):
-    """Week-1 placeholder matching docs/API_SPEC.md until Member 3 delivers dispatch.json."""
-    ep_rows = [
-        {
-            "start": left.isoformat(),
-            "end": right.isoformat(),
-            "energy": 980.0,
-            "shortfall": 25.0,
-            "peak": 64.0,
-            "cost": 235.0,
-            "completed": 74,
-            "target": 1005.0,
-            "sessions": 82,
-            "reward": 340.0,
-        }
-        for left, right in windows
-    ]
-    total = {
-        "energy": 36400.0,
-        "shortfall": 920.0,
-        "peak": 72.0,
-        "cost": 8680.0,
-        "completed": 2715,
-        "target": 37320.0,
-        "sessions": 3025,
-        "reward": 12550.0,
-        "mean_episode_peak": 62.5,
-        "completion_rate": 0.8975,
-        "completion_energy": 0.9753,
-    }
-    strategies = {
-        name: {"total": total, "episodes": ep_rows}
-        for name in ("FIFO", "EDF", "LLF", "价值迭代", "SARSA", "Q-learning")
-    }
+def _mock_prediction() -> dict:
+    """等待成员 2 交付 artifacts/reports/prediction.json 期间的占位数据。"""
     return {
-        "strategies": strategies,
-        "validation": {name: total for name in strategies},
-        "recommended": "Q-learning",
-        "td": {
-            name: {
-                "traces": [[{"episodes": 25, "reward": 0.35}, {"episodes": 350, "reward": 0.40}]],
-                "selected_episode": 350,
-            }
-            for name in ("SARSA", "Q-learning")
+        "is_mock": True,
+        "high_price_classification": {
+            "selected_model": "HistGBDT（Mock 示例）",
+            "selected_threshold": 0.48,
+            "models": [
+                {"model": "Dummy 基线", "val_auc": 0.50, "val_ap": 0.24, "val_f1": 0.39, "test_auc": 0.50, "test_ap": 0.26, "test_f1": 0.00, "test_brier": 0.193},
+                {"model": "Logistic 回归", "val_auc": 0.97, "val_ap": 0.93, "val_f1": 0.86, "test_auc": 0.97, "test_ap": 0.93, "test_f1": 0.87, "test_brier": 0.052},
+                {"model": "HistGBDT（Mock 示例）", "val_auc": 0.975, "val_ap": 0.932, "val_f1": 0.857, "test_auc": 0.972, "test_ap": 0.935, "test_f1": 0.855, "test_brier": 0.054},
+            ],
         },
-        "site_kw": SITE_KW,
-        "port_kw": PORT_KW,
-        "fast_kw": FAST_KW,
-        "step_hours": STEP,
-        "oracle_kwh": 36455.0,
-        "counts": {
-            "train": {"episodes": 40, "sessions": 9500},
-            "validation": {"episodes": 45, "sessions": 2470},
-            "test": {"episodes": len(ep_rows), "sessions": 3025},
+        "price_regression": {
+            "selected_model": "HistGBDT 回归（Mock 示例）",
+            "models": [
+                {"model": "Dummy 基线", "val_mae_eur_mwh": 11.7, "val_r2": -0.32, "test_mae_eur_mwh": 14.2, "test_rmse_eur_mwh": 17.9, "test_r2": -0.29},
+                {"model": "Ridge 线性回归", "val_mae_eur_mwh": 2.3, "val_r2": 0.92, "test_mae_eur_mwh": 2.7, "test_rmse_eur_mwh": 4.7, "test_r2": 0.91},
+                {"model": "HistGBDT 回归（Mock 示例）", "val_mae_eur_mwh": 2.2, "val_r2": 0.928, "test_mae_eur_mwh": 2.5, "test_rmse_eur_mwh": 4.6, "test_r2": 0.916},
+            ],
         },
+        "net_load_regression": {
+            "selected_model": "HistGBDT 回归（Mock 示例）",
+            "models": [
+                {"model": "Dummy 基线", "val_mae_mw": 836.0, "val_r2": -0.02, "test_mae_mw": 884.0, "test_rmse_mw": 1066.0, "test_r2": -0.03},
+                {"model": "HistGBDT 回归（Mock 示例）", "val_mae_mw": 98.0, "val_r2": 0.980, "test_mae_mw": 115.0, "test_rmse_mw": 168.0, "test_r2": 0.974},
+            ],
+        },
+        "sample_week_price_forecast": [
+            {"timestamp": "2020-09-24T00:00:00+0200", "actual_price": 18.5, "predicted_price": 19.2},
+            {"timestamp": "2020-09-24T08:00:00+0200", "actual_price": 46.2, "predicted_price": 44.8},
+            {"timestamp": "2020-09-24T19:00:00+0200", "actual_price": 52.1, "predicted_price": 50.6},
+        ],
     }
 
 
-class ChargingService:
-    def __init__(self):
-        sessions, raw = read_data(RAW_DATA)
-        data = split(sessions)
-        self.dataset = (
-            report("dataset") if (REPORTS / "dataset.json").exists() else _build_dataset_summary(data, raw)
-        )
-        self.profiles = report("profiles") if (REPORTS / "profiles.json").exists() else _mock_profiles()
-        self.supervised_report = (
-            report("prediction") if (REPORTS / "prediction.json").exists() else _mock_prediction()
-        )
-        windows = list(horizon_dates(TEST_FROM, END))
-        self.dispatch_report = (
-            report("dispatch") if (REPORTS / "dispatch.json").exists() else _mock_dispatch(windows)
-        )
-        self.arrival_model = model("supervised") if (MODELS / "supervised.joblib").exists() else None
-        self.strategies = (
-            model("dispatch")
-            if (MODELS / "dispatch.joblib").exists()
-            else {name: idx for idx, name in enumerate(("FIFO", "EDF", "LLF", "价值迭代", "SARSA", "Q-learning"))}
-        )
-        if self.arrival_model is not None and (MODELS / "dispatch.joblib").exists():
-            test = data["test"]
-            replay_windows = episodes(test, TEST_FROM, END, policy_inputs(test, self.arrival_model))
-            self.replay_windows = {window.start: window for window in replay_windows}
-        else:
-            # TODO (成员 4): 当成员 2 与成员 3 完成模型产出后，自动切换为真实周窗回放。
-            self.replay_windows = {left.isoformat(): (left.isoformat(), right.isoformat()) for left, right in windows}
+def _mock_dispatch() -> dict:
+    """等待成员 3 交付 artifacts/reports/dispatch.json 期间的占位数据。"""
+    return {
+        "is_mock": True,
+        "recommended_algorithm": "Q-learning（Mock 示例）",
+        "recommended_gain_vs_fixed_tou_pct": 40.0,
+        "recommended_gain_vs_threshold_pct": 72.0,
+        "lp_oracle_upper_bound": {"val_net_profit_eur": 10183.0, "test_net_profit_eur": 9254.0},
+        "strategies": [
+            {
+                "strategy": "无储能静置",
+                "category": "baseline",
+                "val": {"net_profit_eur": 0.0, "oracle_capture_ratio": 0.0, "equivalent_cycles": 0.0, "profit_per_cycle_eur": 0.0},
+                "test": {"net_profit_eur": 0.0, "oracle_capture_ratio": 0.0, "equivalent_cycles": 0.0, "profit_per_cycle_eur": 0.0},
+            },
+            {
+                "strategy": "均值阈值规则",
+                "category": "baseline",
+                "val": {"net_profit_eur": 4071.0, "oracle_capture_ratio": 0.400, "equivalent_cycles": 240.0, "profit_per_cycle_eur": 16.96},
+                "test": {"net_profit_eur": 2944.0, "oracle_capture_ratio": 0.318, "equivalent_cycles": 190.6, "profit_per_cycle_eur": 15.44},
+            },
+            {
+                "strategy": "固定定时充放",
+                "category": "baseline",
+                "val": {"net_profit_eur": 5021.0, "oracle_capture_ratio": 0.493, "equivalent_cycles": 350.0, "profit_per_cycle_eur": 14.35},
+                "test": {"net_profit_eur": 3615.0, "oracle_capture_ratio": 0.391, "equivalent_cycles": 262.2, "profit_per_cycle_eur": 13.79},
+            },
+            {
+                "strategy": "Q-learning（Mock 示例）",
+                "category": "rl",
+                "val": {"net_profit_eur": 6099.0, "oracle_capture_ratio": 0.599, "equivalent_cycles": 300.0, "profit_per_cycle_eur": 20.33},
+                "test": {"net_profit_eur": 5075.0, "oracle_capture_ratio": 0.549, "equivalent_cycles": 224.9, "profit_per_cycle_eur": 22.57},
+            },
+        ],
+        "sample_week_trajectory": [
+            {"timestamp": "2020-07-05T03:00:00+0200", "price_eur_mwh": -12.5, "pred_mean_24h_eur_mwh": 24.0, "action": "充电 (+0.5 MW)", "action_id": 0, "soc_before_mwh": 0.5, "soc_after_mwh": 0.975, "step_cashflow_eur": 5.25, "cum_profit_eur": 5.25},
+            {"timestamp": "2020-07-05T19:00:00+0200", "price_eur_mwh": 58.0, "pred_mean_24h_eur_mwh": 26.0, "action": "放电 (-0.5 MW)", "action_id": 2, "soc_before_mwh": 1.8, "soc_after_mwh": 1.274, "step_cashflow_eur": 28.0, "cum_profit_eur": 33.25},
+        ],
+    }
 
-    def predict(self, request):
-        if self.arrival_model is None:
-            # TODO (成员 4): 接入成员 2 训练出的 artifacts/models/supervised.joblib。
-            threshold = float(self.supervised_report["threshold"])
-            score = 0.85 if request.device == "DC" else (0.72 if (request.declared_hours or 9.0) <= 2 else 0.22)
-            hours = 0.8 if request.device == "DC" else float(request.declared_hours or 4.5)
-            kwh = 18.0 if request.device == "DC" else float(request.declared_kwh or 9.0)
-            return {
-                "predicted_kwh": kwh,
-                "predicted_hours": hours,
-                "short_score": score,
-                "threshold": threshold,
-                "short_stay": bool(score >= threshold),
-            }
-        local = request.arrival
-        hours = request.declared_hours if request.declared_hours is not None else -1.0
-        energy = request.declared_kwh if request.declared_kwh is not None else -1.0
-        session = Session(
-            0.0,
-            0.0,
-            local.date(),
-            local.hour + local.minute / 60 + local.second / 3600,
-            local.weekday(),
-            0.0,
-            hours,
-            energy,
-            request.device == "DC",
-        )
-        predicted_kwh, duration, score = predict([session], self.arrival_model)[0]
-        threshold = self.arrival_model["threshold"]
-        return {
-            "predicted_kwh": float(predicted_kwh),
-            "predicted_hours": float(duration),
-            "short_score": float(score),
-            "threshold": threshold,
-            "short_stay": bool(score >= threshold),
-        }
 
-    def replay(self, window, strategy):
-        batch = self.replay_windows[window]
-        if isinstance(batch, tuple):
-            # TODO (成员 4): 接入成员 3 的 charging.backtest.engine.replay 实时回放。
-            start, end = batch
-            mock_metrics = {
-                "energy": 980.0,
-                "shortfall": 25.0,
-                "peak": 64.0,
-                "cost": 235.0,
-                "completed": 74,
-                "target": 1005.0,
-                "sessions": 82,
-                "reward": 340.0,
-            }
-            mock_series = [[28.8, 0.0, 0.21, 4], [43.2, 0.0, 0.34, 6], [14.4, 0.0, 0.12, 2]]
-            result = {
-                name: {"metrics": mock_metrics, "series": mock_series}
-                for name in dict.fromkeys(("FIFO", strategy))
-            }
+class MicrogridService:
+    """核心服务类：优先加载真实报告与 joblib 工件，缺失时自动回退至 Mock。"""
+
+    def __init__(self) -> None:
+        ds = load_opsd_dk1()
+        self.dataset = load_report("dataset") if (REPORTS / "dataset.json").exists() else ds.summary()
+        self.profiles = load_report("profiles") if (REPORTS / "profiles.json").exists() else _mock_profiles()
+        self.prediction = load_report("prediction") if (REPORTS / "prediction.json").exists() else _mock_prediction()
+        self.dispatch = load_report("dispatch") if (REPORTS / "dispatch.json").exists() else _mock_dispatch()
+        self.rl_bundle = load_model("dispatch") if (MODELS / "dispatch.joblib").exists() else None
+
+    def simulate_dispatch(self, req) -> dict:
+        if self.rl_bundle is None:
+            # TODO (成员 4): 当成员 3 产出 artifacts/models/dispatch.joblib 后将自动切换为真实 RL 策略查表。
+            ref = 0.65 * req.pred_mean_24h_eur_mwh + 0.35 * req.roll_mean_24h_eur_mwh
+            if req.price_now_eur_mwh <= ref - 5.0 and req.soc_mwh < 1.9:
+                action_id = 0
+            elif req.price_now_eur_mwh >= ref + 5.0 and req.soc_mwh > 0.1:
+                action_id = 2
+            else:
+                action_id = 1
             return {
-                "start": start,
-                "end_exclusive": end,
-                "steps": len(mock_series),
-                "strategy": strategy,
-                "series_columns": ["power_kw", "shortfall_kwh", "tariff", "connected"],
-                "strategies": result,
+                "is_mock": True,
+                "algorithm": req.algorithm or "Mock 价差启发式",
+                "state_id": -1,
+                "action_id": action_id,
+                "action_name": ACTION_NAMES[action_id],
+                "power_mw": ACTION_MW[action_id],
             }
-        result = {}
-        for name in dict.fromkeys(("FIFO", strategy)):
-            env, reward = replay(batch, self.strategies[name], record=True)
-            assert isinstance(env.trace, np.ndarray)
-            result[name] = {"metrics": {**env.metrics(), "reward": reward}, "series": env.trace.tolist()}
+
+        algo = req.algorithm or self.rl_bundle["recommended_algorithm"]
+        policies = self.rl_bundle["policies"]
+        if algo not in policies:
+            raise ValueError(f"不支持的策略算法: {algo}")
+        state_id = encode_rl_state(
+            soc_mwh=req.soc_mwh,
+            hour=req.hour,
+            price_now=req.price_now_eur_mwh,
+            roll_mean_24h=req.roll_mean_24h_eur_mwh,
+            pred_mean_6h=req.pred_mean_6h_eur_mwh,
+            pred_mean_24h=req.pred_mean_24h_eur_mwh,
+        )
+        action_id = int(policies[algo][state_id])
         return {
-            "start": batch.start,
-            "end_exclusive": batch.end,
-            "steps": batch.slots,
-            "strategy": strategy,
-            "series_columns": ["power_kw", "shortfall_kwh", "tariff", "connected"],
-            "strategies": result,
+            "is_mock": False,
+            "algorithm": algo,
+            "state_id": state_id,
+            "action_id": action_id,
+            "action_name": ACTION_NAMES[action_id],
+            "power_mw": ACTION_MW[action_id],
         }

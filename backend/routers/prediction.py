@@ -1,15 +1,10 @@
+"""成员 2 监督学习（高电价预警与次小时电价/净负荷预测）路由。"""
+
 from fastapi import APIRouter, Request
 
-from backend.schemas import ArrivalPrediction, ArrivalRequest
-
-router = APIRouter(prefix="/prediction", tags=["监督学习"])
+router = APIRouter(tags=["prediction"])
 
 
-@router.get("/report")
-def report(request: Request):
-    return request.app.state.charging.supervised_report
-
-
-@router.post("/session", response_model=ArrivalPrediction)
-def predict(payload: ArrivalRequest, request: Request):
-    return request.app.state.charging.predict(payload)
+@router.get("/prediction")
+def get_prediction(request: Request) -> dict:
+    return request.app.state.microgrid.prediction

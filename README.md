@@ -1,102 +1,79 @@
-# 园区电动车充电需求预测与调度平台（开发框架）
+# 智能微电网风光功率预测与储能套利调度平台（无监督 + 监督 + 强化学习）
 
-基于 **Caltech ACN-Data** 真实充电会话数据（16,117 条实测记录，2019–2021）的《机器学习基础与实践》课程项目，严格对应三大机器学习范式：**无监督学习（PCA + K-Means / DBSCAN 会话画像）→ 监督学习（SVM / 集成学习短停与充放电需求预测）→ 强化学习（价值迭代 / SARSA / Q-learning 功率约束调度）**，并通过 FastAPI + Vue 3 + TypeScript + ECharts 部署为在线演示平台。
+《机器学习基础与实践》课程 4 人协作项目**初始代码框架**。本项目基于真实第三方欧洲电网公开数据集 **Open Power System Data（OPSD `DK_1` 丹麦西部小时级电力系统数据）**，构建“**无监督运行态发现 → 监督多任务电价/净负荷预测 → 强化学习储能跨时段套利控制 → 全栈可视化平台**”三范式闭环系统。
 
-> **当前仓库状态**：基础工程骨架、防泄露时间切分器、ACN-Data 数据集（已随仓库上传至 `data/raw/acn_sessions.json` 并内置 SHA-256 校验）以及前后端 Mock 契约已全部就绪；三类学习模型与前端图表页面保留清晰接口与 `TODO`，供四位成员按分工并行开发。
-
----
-
-## 1. 系统架构与三范式闭环
-
-```text
-Caltech ACN-Data 实测充电会话 (data/raw/acn_sessions.json, 16,117 条)
-  └─ charging/data/source.py + charging/validation/time.py（因果切分：2019 训练 / 2020 验证 / 2021 测试）
-        │
-        ├─▶ [成员 1 · 无监督学习] charging/models/profiles.py
-        │       └─▶ PCA 二维投影 + K-Means / DBSCAN 聚类 → artifacts/models/profiles.joblib + reports/profiles.json
-        │
-        ├─▶ [成员 2 · 监督学习] charging/models/{reference,supervised}.py
-        │       └─▶ 课程模型对照（SVM / 树 / 集成）+ 2020 按月扩展窗滚动验证
-        │           → 预测短停风险(<=2h)、停留时长与交付电量 → artifacts/models/supervised.joblib + reports/prediction.json
-        │
-        └─▶ [成员 3 · 强化学习与回测] charging/backtest/{engine,oracle}.py + charging/models/rl.py
-                └─▶ 72 kW 站点约束 15 分钟回放环境 + 线性规划上界
-                    → 价值迭代 / SARSA / Q-learning 对比 FIFO / EDF / LLF → artifacts/models/dispatch.joblib + reports/dispatch.json
-                        │
-                        ▼
-        [成员 4 · 全栈工程与可视化] backend/ (FastAPI) + frontend/ (Vue 3 + TypeScript + ECharts)
-```
+> **当前仓库状态**：基础工程骨架、真实数据集（`data/raw/opsd_dk1_hourly.csv`，50,377 小时零缺失，含 539 小时真实负电价）、公共数据/特征加载器、2 MWh / 0.5 MW 储能物理仿真器与规则基线、FastAPI Mock 兜底后端、Vue 3 + ECharts 前端骨架均已就绪；核心三范式模型文件均以 `TODO` + `NotImplementedError` 形式预留，供 4 位同学并行认领开发。
 
 ---
 
-## 2. 四人协作分工
+## 一、数据集简介（真实第三方公开数据）
 
-| 成员 | 负责核心模块 | 功能分支建议 | 负责文件 | 交付产物 |
-| :--- | :--- | :--- | :--- | :--- |
-| **成员 1** | **数据底座 + 无监督学习**<br>（会话画像、PCA + K-Means / DBSCAN） | `feat/m1-unsupervised-profiles` | `charging/data/source.py`<br>`charging/features/sessions.py`（`profile_features`）<br>`charging/models/profiles.py` | `artifacts/models/profiles.joblib`<br>`artifacts/reports/profiles.json` |
-| **成员 2** | **特征工程 + 监督学习**<br>（短停分类、电量/时长回归与课程模型对照） | `feat/m2-supervised-prediction` | `charging/features/sessions.py`（`context_features`）<br>`charging/models/reference.py`<br>`charging/models/supervised.py` | `artifacts/models/supervised.joblib`<br>`artifacts/reports/prediction.json`<br>`data/features/test_session_predictions.csv` |
-| **成员 3** | **强化学习 + 约束调度回测**<br>（价值迭代 / SARSA / Q-learning + LP 上界） | `feat/m3-rl-dispatch` | `charging/validation/time.py`<br>`charging/backtest/engine.py`<br>`charging/backtest/oracle.py`<br>`charging/models/rl.py` | `artifacts/models/dispatch.joblib`<br>`artifacts/reports/dispatch.json` |
-| **成员 4** | **全栈工程与可视化部署**<br>（FastAPI 服务 + Vue 3 / ECharts 4 页面） | `feat/m4-fullstack-dashboard` | `backend/`<br>`frontend/`<br>`Dockerfile`、`docker-compose.yml` | 完整 4 页面交互看板、实时预测与测试周回放、Docker 镜像 |
-
-详细接口契约、分支协作流程与检查点见 [docs/TEAM_WORKFLOW.md](docs/TEAM_WORKFLOW.md)、[docs/PROJECT_DESIGN.md](docs/PROJECT_DESIGN.md) 与 [docs/API_SPEC.md](docs/API_SPEC.md)。
-
----
-
-## 3. 仓库目录结构
-
-```text
-├── charging/
-│   ├── config.py               # 全局路径与随机种子 SEED=42
-│   ├── artifacts.py            # 原子化保存/加载 .joblib 模型与 .json 报告（共用）
-│   ├── data/source.py          # ACN-Data 读取、SHA-256 校验与无用户 ID 脱敏解析（已就绪）
-│   ├── validation/time.py      # 2019/2020/2021 因果切分与前序已完成会话过滤（已就绪）
-│   ├── features/sessions.py    # 基础插枪特征 + profile_features(M1) / context_features(M2) TODO
-│   ├── models/
-│   │   ├── profiles.py         # TODO (成员 1): PCA + K-Means / DBSCAN
-│   │   ├── reference.py        # TODO (成员 2): 课程模型对照 + 共用评估指标函数
-│   │   ├── supervised.py       # TODO (成员 2): 按月扩展窗滚动验证预测模型
-│   │   └── rl.py               # TODO (成员 3): 经验价值迭代 / SARSA / Q-learning
-│   └── backtest/
-│       ├── engine.py           # TODO (成员 3): 72 kW 约束 15 分钟仿真回放环境 Garage
-│       └── oracle.py           # TODO (成员 3): 预知未来线性规划理论上界
-├── backend/                    # FastAPI 服务（内置 Mock 降级，真实产物落盘后自动切换）
-├── frontend/                   # Vue 3 + TypeScript + ECharts 前端骨架
-├── scripts/
-│   ├── fetch_data.py           # 校验/拉取 data/raw/acn_sessions.json（已就绪）
-│   └── train_pipeline.py       # 分阶段训练入口（--stage dataset|profiles|supervised|rl|all）
-├── data/raw/acn_sessions.json  # 固定快照实测数据集（已随仓库上传，16,117 条）
-├── artifacts/{models,reports}/ # 训练产物输出目录
-├── tests/test_scaffold.py      # 数据集、防泄露切分、桩接口与 Mock API 单元测试
-└── docs/                       # 项目设计、协作分工与 OpenAPI 契约
-```
+- **官方来源**：[Open Power System Data — Time Series (2020-10-06)](https://data.open-power-system-data.org/time_series/2020-10-06/time_series_60min_singleindex.csv)（ENTSO-E Transparency Platform / CC-BY-4.0）
+- **仓库内置文件**：`data/raw/opsd_dk1_hourly.csv`（4.05 MB，SHA-256 前缀 `1cfc39bec8783f1d`，可直接离线复现，也可通过 `make fetch-data` 重新从官方源拉取提取）
+- **核心字段**：`utc_timestamp`, `local_timestamp`, `load_mw`, `load_forecast_mw`, `solar_mw`, `wind_mw`, `price_eur_mwh`
+- **严格按年份切分（零未来信息泄漏）**：
+  - **训练集（2015–2018）**：35,051 小时
+  - **验证集（2019）**：8,758 小时（用于全部超参搜索、分类阈值选择、模型选型与 RL 早停）
+  - **测试集（2020）**：6,568 小时（冻结模型后一次性独立评估）
 
 ---
 
-## 4. 快速开始
+## 二、4 人分工与认领清单
 
-需要 Python 3.12、`uv` 与 Node.js 22+：
+详细协作规范、Git 分支约定与验收标准见 [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) 和 [`docs/PROJECT_DESIGN.md`](docs/PROJECT_DESIGN.md)。
 
+| 成员 | 负责方向 | 核心负责文件（含 `TODO`） | 产出工件 |
+| :--- | :--- | :--- | :--- |
+| **成员 1** | 无监督学习（电网日负荷运行态发现） | `microgrid/models/unsupervised.py` | `artifacts/reports/profiles.json`<br>`artifacts/models/unsupervised.joblib` |
+| **成员 2** | 监督学习（高电价预警 + 次小时电价/净负荷回归 + 多步因果预测） | `microgrid/models/supervised.py` | `artifacts/reports/prediction.json`<br>`artifacts/models/supervised.joblib` |
+| **成员 3** | 强化学习与回测（储能套利 MDP + VI/SARSA/Q-learning + LP Oracle） | `microgrid/models/rl_arbitrage.py`<br>`microgrid/backtest/oracle.py` | `artifacts/reports/dispatch.json`<br>`artifacts/models/dispatch.joblib` |
+| **成员 4** | 全栈工程与可视化部署（FastAPI + Vue 3 / ECharts） | `backend/service.py`, `backend/routers/*`<br>`frontend/src/views/*` | 4 页面交互看板 + 实时储能调度仿真台 |
+
+---
+
+## 三、三范式技术闭环
+
+1. **无监督学习（成员 1）**：仅基于每日纯连续物理负荷爬坡/峰谷比值（不引入任何日历/星期标签），使用 `RobustScaler + PCA(2)` + `K-Means` / `DBSCAN` 自动发现「工商业高爬坡运行日」与「周末/公共假期平缓日」，并将**前一日运行态**严格因果地传给下游。
+2. **监督学习（成员 2）**：在严格因果特征上覆盖课程核心监督算法族（Dummy、Logistic、线性 SVM、决策树、Bagging、随机森林、AdaBoost、GBDT、HistGBDT、Ridge），完成：
+   - **任务 2A**：次小时高电价尖峰预警（二分类，AUC / AP / F1 / Brier）
+   - **任务 2B**：次小时日前电价预测（回归，MAE / RMSE / R²）
+   - **任务 2C**：次小时净负荷预测（回归，MAE / RMSE / R²）
+   - **上游协同**：按年滚动扩展训练未来 6h / 24h 因果均价预测，直接输入成员 3 的强化学习状态。
+3. **强化学习（成员 3）**：针对 **2 MWh / 0.5 MW 锂电储能电站**（95% 单程效率、€2/MWh 循环退化成本），在 168h 周度回合中结合成员 2 的因果预测实现 **经验价值迭代（VI）、Expected SARSA、Q-learning**，并与 **无储能静置、均值阈值规则、固定定时充放** 及 **线性规划理论上限（LP Oracle）** 进行统一口径真实净现金流对比。
+
+---
+
+## 四、快速启动
+
+### 1. 安装依赖
 ```bash
-# 1. 安装前后端依赖
-make setup
+# Python 依赖（推荐 uv）
+uv sync --locked
 
-# 2. 校验随仓库上传的 ACN-Data 数据集（缺失时自动下载并核验 SHA-256）
-uv run --locked python -m scripts.fetch_data
+# 前端依赖
+cd frontend && npm ci && cd ..
+```
 
-# 3. 运行框架单元测试与代码规范检查
+### 2. 运行基础脚手架验收测试与代码规范检查
+```bash
 make test
 make lint
-
-# 4. 启动前后端开发服务（后端内置 Mock 降级，前端可立即联调）
-make dev-backend    # http://127.0.0.1:8002 (Swagger: /docs)
-make dev-frontend   # http://127.0.0.1:5174
+make build
 ```
 
-### 各成员独立运行与联调命令
-
+### 3. 启动前后端开发服务（第 1 周即可用真实数据 + Mock 兜底联调）
 ```bash
-make train-profiles    # 成员 1：输出 profiles.joblib 与 profiles.json
-make train-supervised  # 成员 2：输出 supervised.joblib、prediction.json 与测试预测 CSV
-make train-rl          # 成员 3：基于成员 2 预测器输出 dispatch.joblib 与 dispatch.json
-make train             # 全流程一键复训
+# 终端 1：启动 FastAPI 后端（http://127.0.0.1:8002）
+make dev-backend
+
+# 终端 2：启动 Vue 3 + Vite 前端
+make dev-frontend
+```
+
+### 4. 各成员分段运行训练流水线
+```bash
+make train-profiles    # 成员 1：生成 profiles.json 与 unsupervised.joblib
+make train-supervised  # 成员 2：生成 prediction.json 与 supervised.joblib
+make train-rl          # 成员 3：生成 dispatch.json 与 dispatch.joblib
+make train             # 全流程一键联调
 ```

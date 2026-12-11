@@ -8,19 +8,19 @@ const { data, error } = useResearch(api.dataset)
 <template>
   <div class="shell">
     <aside class="sidebar">
-      <RouterLink class="brand" to="/"><span>ϟ</span><div>园区充电台<small>ACN RESEARCH</small></div></RouterLink>
+      <RouterLink class="brand" to="/"><span>⚡</span><div>微电网储能台<small>OPSD DK_1</small></div></RouterLink>
       <nav aria-label="实验模块">
-        <RouterLink to="/"><b aria-hidden="true">▦</b>实验总览</RouterLink>
-        <RouterLink to="/profiles"><b aria-hidden="true">◈</b>会话画像</RouterLink>
-        <RouterLink to="/prediction"><b aria-hidden="true">∿</b>需求预测</RouterLink>
-        <RouterLink to="/dispatch"><b aria-hidden="true">ϟ</b>调度回测</RouterLink>
+        <RouterLink to="/"><b aria-hidden="true">▦</b>平台总览</RouterLink>
+        <RouterLink to="/profiles"><b aria-hidden="true">◈</b>运行态聚类</RouterLink>
+        <RouterLink to="/prediction"><b aria-hidden="true">∿</b>电价与负荷预测</RouterLink>
+        <RouterLink to="/dispatch"><b aria-hidden="true">⚡</b>储能套利调度</RouterLink>
       </nav>
-      <div class="sidebar-note">CALTECH ACN-DATA<strong>{{ data ? num(data.raw, 0) + ' 条实测会话' : '会话数据' }}</strong></div>
+      <div class="sidebar-note">OPSD 欧洲实测电网<strong>{{ data ? num(data.total_hours, 0) + ' 小时实测' : '加载中…' }}</strong></div>
     </aside>
     <main>
-      <header class="topbar"><span>能源管理 / 充电调度</span><span class="status">{{ data ? '模型已加载' : error || '连接模型…' }}</span></header>
+      <header class="topbar"><span>智能微电网 / 风光预测与储能套利</span><span class="status">{{ data ? '数据已就绪' : error || '连接后端…' }}</span></header>
       <div class="content"><RouterView /></div>
-      <footer>充电会话来自实测。调度结果基于历史回放。<a v-if="data" :href="data.source">数据快照</a></footer>
+      <footer>数据来源：Open Power System Data (DK_1 丹麦西部，CC-BY-4.0)。<a v-if="data" :href="data.source_url" target="_blank" rel="noreferrer">官方数据源</a></footer>
     </main>
   </div>
 </template>

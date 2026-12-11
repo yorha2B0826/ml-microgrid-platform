@@ -1,43 +1,27 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
-import { api, type Arrival, type ArrivalResult } from '../api/client'
+import { api, num } from '../api/client'
 import { useResearch } from '../api/useResearch'
 
 const { data, error } = useResearch(api.prediction)
-const form = reactive({ arrival: '2021-08-11T10:00', device: 'AC' as Arrival['device'], hours: '', kwh: '' })
-const answer = ref<ArrivalResult>()
-
-async function predict() {
-  answer.value = await api.predict({
-    arrival: form.arrival,
-    device: form.device,
-    declared_hours: form.hours === '' ? null : Number(form.hours),
-    declared_kwh: form.kwh === '' ? null : Number(form.kwh),
-  })
-}
 </script>
 
 <template>
-  <header class="page-title">
-    <small>监督学习 · 成员 2 & 成员 4</small>
-    <h1>短停与充电需求预测</h1>
-    <p>TODO (成员 4)：渲染 ROC / PR 曲线、2020 逐月验证折线图、AC/DC 分桩对比表与课程模型对照表。</p>
-  </header>
-  <p v-if="error" class="error" role="alert">{{ error }}</p>
   <section class="panel">
-    <h2>在线推理表单骨架（POST /api/prediction/session）</h2>
-    <form @submit.prevent="predict">
-      <div class="pair">
-        <label>插枪时间<input v-model="form.arrival" type="datetime-local" required></label>
-        <label>电桩类型<select v-model="form.device"><option>AC</option><option>DC</option></select></label>
-      </div>
-      <div class="pair">
-        <label>申报停留 / h<input v-model="form.hours" type="number" step="any" placeholder="未申报"></label>
-        <label>申报需求 / kWh<input v-model="form.kwh" type="number" step="any" placeholder="未申报"></label>
-      </div>
-      <button type="submit">运行预测</button>
-    </form>
-    <pre v-if="answer" class="scroll">{{ JSON.stringify(answer, null, 2) }}</pre>
-    <pre v-if="data" class="scroll">{{ JSON.stringify(data.test, null, 2) }}</pre>
+    <h2>成员 2：监督学习（高电价预警与次小时电价/净负荷预测）</h2>
+    <p v-if="data?.is_mock">当前展示为 Mock 占位数据，待成员 2 运行 <code>make train-supervised</code> 产出真实 <code>prediction.json</code> 后自动切换。TODO (成员 4)：补充 ROC/PR 曲线与典型周真实 vs 预测电价折线图。</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div v-if="data" class="scroll">
+      <h3>高电价尖峰预警（二分类对比）</h3>
+      <table>
+        <thead><tr><th>模型</th><th>VAL AUC</th><th>VAL AP</th><th>VAL F1</th><th>TEST AUC</th><th>TEST AP</th><th>TEST F1</th><th>TEST Brier</th></tr></thead>
+        <tbody>
+          <tr v-for="m in data.high_price_classification.models" :key="m.model">
+            <th>{{ m.model }}</th>
+            <td>{{ num(m.val_auc, 4) }}</td><td>{{ num(m.val_ap, 4) }}</td><td>{{ num(m.val_f1, 4) }}</td>
+            <td>{{ num(m.test_auc, 4) }}</td><td>{{ num(m.test_ap, 4) }}</td><td>{{ num(m.test_f1, 4) }}</td><td>{{ num(m.test_brier, 4) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 </template>

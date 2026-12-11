@@ -1,72 +1,26 @@
-# 团队协作与分工指南
+# 团队分工与并行协作指南（TEAM_WORKFLOW）
 
-## 1. 四人分工原则（三大范式各一人 + 一人全栈）
+## 1. 成员职责边界
 
-- **成员 1（数据底座 + 无监督学习）**
-  - 维护 `charging/data/source.py`、`scripts/fetch_data.py` 与随仓数据集 `data/raw/acn_sessions.json`；
-  - 实现 `charging/features/sessions.py` 中的 `profile_features`；
-  - 实现 `charging/models/profiles.py`（`density_predict`、`cluster_stats`、`train_profiles`）：完成缩放、2D PCA、K-Means ($k=2..5$) 与 DBSCAN ($\varepsilon$, MinPts) 验证集寻优及独立测试评估。
-- **成员 2（特征工程 + 监督学习）**
-  - 实现 `charging/features/sessions.py` 中的 `context_features`（仅使用插枪时刻可见字段，第 7 列保留 `fast_charge`）；
-  - 实现 `charging/models/reference.py` 中的课程模型对照实验 `train_supervised`（Dummy / 线性 SVM / RBF SVM / 决策树 / Bagging / 随机森林 / AdaBoost / GBDT / 直方图 GBDT）；
-  - 实现 `charging/models/supervised.py`（`fit_arrival`、`predict`、`policy_inputs`、`evaluate`、`run_supervised`、`prequential_policy_input`），跑通 2020 按月扩展窗口验证与 2021 测试复测。
-- **成员 3（强化学习 + 调度回测引擎）**
-  - 维护 `charging/validation/time.py` 因果切分与时间窗工具；
-  - 实现 `charging/backtest/engine.py`（`Garage.state`、`Garage.step`、`replay`、`evaluate`）与 `charging/backtest/oracle.py`（`energy_upper_bound`）；
-  - 实现 `charging/models/rl.py`（`empirical_value_iteration`、`train_td`），完成 FIFO / EDF / LLF / 价值迭代 / SARSA / Q-learning 六策略对照回测。
-- **成员 4（全栈工程与可视化部署）**
-  - 维护 `backend/`（FastAPI 路由、Pydantic 契约、`ChargingService`）与 `frontend/`（Vue 3 + TypeScript + ECharts 4 个交互页面）；
-  - 第一阶段直接基于 `backend/service.py` 内置 Mock 降级完成全部图表、表格与在线推理表单；
-  - 第二阶段无缝接入成员 1/2/3 产出的 `.joblib` 与 `.json` 产物，补全端到端回放一致性测试并完成 Docker 打包。
+| 成员 | 推荐分支名 | 独占修改目录/文件 | 交付工件 |
+| :--- | :--- | :--- | :--- |
+| **成员 1（无监督）** | `feat/member1-unsupervised` | `microgrid/models/unsupervised.py` | `artifacts/reports/profiles.json`<br>`artifacts/models/unsupervised.joblib` |
+| **成员 2（监督）** | `feat/member2-supervised` | `microgrid/models/supervised.py` | `artifacts/reports/prediction.json`<br>`artifacts/models/supervised.joblib` |
+| **成员 3（强化学习）** | `feat/member3-rl-dispatch` | `microgrid/models/rl_arbitrage.py`<br>`microgrid/backtest/oracle.py` | `artifacts/reports/dispatch.json`<br>`artifacts/models/dispatch.joblib` |
+| **成员 4（全栈）** | `feat/member4-fullstack` | `backend/**`, `frontend/**` | 前后端联调与 ECharts 看板 |
 
----
+> **公共基建文件**（`microgrid/config.py`, `microgrid/data/opsd_loader.py`, `microgrid/features/grid_features.py`, `microgrid/backtest/bess_env.py`, `docs/API_SPEC.md`）原则上冻结；如需修改字段，须 4 人对齐后统一提交 PR。
 
-## 2. Git 分支与提交规范
+## 2. 并行解耦机制（如何做到互不阻塞）
 
-- 主分支：`main`（保持测试随时通过，禁止直接向 `main` force push）
-- 功能分支统一从当前 `main` 拉出：
-  - 成员 1：`feat/m1-unsupervised-profiles`
-  - 成员 2：`feat/m2-supervised-prediction`
-  - 成员 3：`feat/m3-rl-dispatch`
-  - 成员 4：`feat/m4-fullstack-dashboard`
-- Commit Message 遵循 Conventional Commits：
-  - `feat(profiles): implement cyclical RobustScaler PCA with KMeans and DBSCAN`
-  - `feat(supervised): add walk-forward arrival prediction and course baselines`
-  - `feat(rl): implement constrained Garage replay env and VI/SARSA/Q-learning`
-  - `feat(frontend): build ECharts views for profiles, prediction, and dispatch`
+- **成员 1** 可直接基于 `build_daily_profiles(load_opsd_dk1())` 独立开发并运行 `make train-profiles`。
+- **成员 2** 在成员 1 尚未完成时，`build_supervised_features(ds, prev_day_regime=None)` 自动用全 0 占位运行态，成员 2 可立即运行 `make train-supervised`；成员 1 合入后自动无缝衔接真实运行态。
+- **成员 3** 在成员 2 尚未完成时，`scripts/train_pipeline.py --stage rl` 自动以 24h 因果滚动均价作为临时预测占位，成员 3 可直接开发并验证 VI / SARSA / Q-learning 与 LP Oracle；成员 2 合入后自动切换真实多步预测。
+- **成员 4** 后端 `MicrogridService` 已内置符合 `docs/API_SPEC.md` 的 Mock 兜底，启动 `make dev-backend` + `make dev-frontend` 即可立即开发全部 ECharts 图表与交互页面，待模型 JSON 落盘后自动切换为真实结果。
 
----
+## 3. 周度里程碑
 
-## 3. 模块间文件与接口契约（支持真正并行开发）
-
-### 3.1 公共底座（已随仓库就绪）
-- 原始数据集：`data/raw/acn_sessions.json`（16,117 条实测记录，已内置 SHA-256 校验）
-- 数据划分结果：`train`（2019，10,607 条）、`validation`（2020，2,475 条）、`test`（2021，3,034 条）
-- 公共存储工具：`charging/artifacts.py` 提供的 `save_model` / `save_report` / `model` / `report`
-
-### 3.2 成员 1 → 成员 4
-- 模型：`artifacts/models/profiles.joblib`
-- 报告：`artifacts/reports/profiles.json`（含 `kmeans`、`dbscan`、`pca_variance`、`k_trials`、`db_trials`、`means`、`points`）
-
-### 3.3 成员 2 → 成员 3 & 成员 4
-- 模型：`artifacts/models/supervised.joblib`（须包含 `context` 与 `threshold` 键，供 `predict(rows, model)` 与 `policy_inputs(rows, model)` 调用）
-- 报告：`artifacts/reports/prediction.json`
-- 预测明细：`data/features/test_session_predictions.csv`
-- 函数接口：`prequential_policy_input(train, SEED)` 与 `fit_arrival(train, SEED)` 供成员 3 构造无泄露 2019/2020 调度输入
-
-### 3.4 成员 3 → 成员 4
-- 模型：`artifacts/models/dispatch.joblib`（字典键为 `"FIFO"`, `"EDF"`, `"LLF"`, `"价值迭代"`, `"SARSA"`, `"Q-learning"`）
-- 报告：`artifacts/reports/dispatch.json`
-- 回放接口：`charging.backtest.engine.replay(batch, policy, record=True)`，返回 `(env, reward)`，且 `env.trace` 形状为 `(slots, 4)` 对应 `["power_kw", "shortfall_kwh", "tariff", "connected"]`
-
----
-
-## 4. 验收自检清单
-
-合并 PR 到 `main` 前，请各自执行：
-
-```bash
-uv run --locked python -m scripts.fetch_data
-make test
-make lint
-```
+- **第 1 周**：全员拉取仓库，跑通 `make test && make lint && make build`，确认分工与接口契约。
+- **第 2 周**：成员 1 完成 `profiles.json`；成员 2 完成基础分类/回归基线；成员 3 完成 LP Oracle 与状态编码；成员 4 完成 4 页基础 ECharts 看板。
+- **第 3 周**：成员 2 补齐全算法族对比与因果多步预测；成员 3 调优 VI / SARSA / Q-learning 超越全部规则基线；全员完成 `make train` 端到端联调。
+- **第 4 周**：冻结测试集指标，补全单元测试与答辩展示材料。
