@@ -1,55 +1,25 @@
 [project]
-name = "ml-quant-platform"
-version = "0.1.0"
-description = "多因子量化投研与动态风控平台"
-readme = "README.md"
-requires-python = ">=3.11,<3.13"
+name = "ml-ev-charging-platform"
+version = "1.0.0"
+description = "ACN-Data charging behavior, arrival-time prediction and dispatch replay"
+requires-python = ">=3.12,<3.13"
 dependencies = [
-    # Core Data & Numerical Computing
-    "numpy>=1.26,<2.2",
-    "pandas>=2.2,<3.0",
-    "pyarrow>=16.0",
-    "scipy>=1.13",
-    "statsmodels>=0.14",
-    # Market Data Sources
-    "akshare>=1.14",
-    "baostock>=0.8.9",
-    "yfinance>=0.2.40",
-    # Machine Learning & Explainability
-    "scikit-learn>=1.5",
-    "lightgbm>=4.3",
-    "shap>=0.46",
-    "joblib>=1.4",
-    # Backend API & Persistence
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.30",
-    "pydantic>=2.8",
-    "pydantic-settings>=2.4",
-    "sqlalchemy>=2.0",
-    "python-dotenv>=1.0",
+    "fastapi==0.136.3",
+    "uvicorn==0.35.0",
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+    "scikit-learn==1.9.1",
+    "joblib==1.6.0",
+    "threadpoolctl==3.8.0",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.3",
-    "httpx>=0.27",
-    "ruff>=0.6",
-]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
-[tool.hatch.build.targets.wheel]
-packages = ["quant", "backend"]
-
-[tool.ruff]
-line-length = 100
-target-version = "py312"
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+[dependency-groups]
+dev = ["httpx>=0.28,<1", "pytest>=8,<10", "ruff>=0.11"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
 pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110

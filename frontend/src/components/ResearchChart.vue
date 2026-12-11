@@ -1,48 +1,27 @@
 <script setup lang="ts">
-import { BarChart, CandlestickChart, HeatmapChart, LineChart, ScatterChart } from "echarts/charts";
-import { GridComponent, LegendComponent, TooltipComponent, VisualMapComponent } from "echarts/components";
-import { init, use, type ECharts, type EChartsCoreOption } from "echarts/core";
-import { CanvasRenderer } from "echarts/renderers";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-
-use([BarChart, CandlestickChart, HeatmapChart, LineChart, ScatterChart, GridComponent,
-  LegendComponent, TooltipComponent, VisualMapComponent, CanvasRenderer]);
-
-const props = defineProps<{ option: EChartsCoreOption; label: string }>();
-const host = ref<HTMLDivElement>();
-let chart: ECharts | undefined;
-let observer: ResizeObserver | undefined;
-
-function draw() {
-  chart?.setOption({
-    animation: false,
-    textStyle: { color: "#536783", fontFamily: "Segoe UI, Microsoft YaHei, sans-serif" },
-    grid: { left: 12, right: 18, top: 38, bottom: 20, containLabel: true },
-    lineStyle: { width: 2 },
-    tooltip: { trigger: "axis", confine: true, renderMode: "richText", valueFormatter: (value: unknown) =>
-      typeof value === "number" ? value.toFixed(3) : String(value ?? "—") },
-    ...props.option,
-  }, { notMerge: true });
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { init, use, type ECharts, type EChartsCoreOption } from 'echarts/core'
+import { LineChart, ScatterChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import { colors } from '../api/client'
+use([LineChart, ScatterChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+const props = defineProps<{ option: EChartsCoreOption; label: string }>()
+const element = ref<HTMLDivElement>()
+let chart: ECharts | undefined
+let observer: ResizeObserver | undefined
+function render() {
+  chart?.setOption({ animation: false, color: colors, grid: { left: 57, right: 27, top: 52, bottom: 47 },
+    tooltip: { trigger: 'axis', confine: true }, ...props.option }, { notMerge: true })
 }
-
 onMounted(() => {
-  if (!host.value) return;
-  chart = init(host.value);
-  draw();
-  observer = new ResizeObserver(() => chart?.resize());
-  observer.observe(host.value);
-});
-watch(() => props.option, draw);
-onBeforeUnmount(() => {
-  observer?.disconnect();
-  chart?.dispose();
-});
+  chart = init(element.value!)
+  render()
+  observer = new ResizeObserver(() => chart?.resize())
+  observer.observe(element.value!)
+})
+watch(() => props.option, render)
+onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 
-<template>
-  <div ref="host" class="factor-chart" role="img" :aria-label="label" />
-</template>
-
-<style scoped>
-.factor-chart { width: 100%; height: 268px; }
-</style>
+<template><div ref="element" class="chart" role="img" :aria-label="label"></div></template>

@@ -1,44 +1,10 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
 .venv/
-venv/
-ENV/
+__pycache__/
 .pytest_cache/
 .ruff_cache/
-.mypy_cache/
-dist/
-build/
-*.egg-info/
-
-# Frontend / Node
-frontend/node_modules/
+node_modules/
 frontend/dist/
-frontend/.vite/
-
-# Data & Model Artifacts (keep directory structure via .gitkeep)
-data/raw/*
-!data/raw/.gitkeep
-data/processed/*
-!data/processed/.gitkeep
-data/features/*
-!data/features/.gitkeep
-artifacts/models/*
-!artifacts/models/.gitkeep
-artifacts/reports/*
-!artifacts/reports/.gitkeep
-
-# Local DB & Env
-*.db
-*.sqlite
-*.sqlite3
-.env
-.env.local
-
-# Notebooks & OS
-.ipynb_checkpoints/
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
+data/features/*.csv
+data/processed/*.csv
+artifacts/models/*.joblib
+artifacts/reports/*.json

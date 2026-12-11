@@ -1,26 +1,26 @@
-.PHONY: setup setup-backend setup-frontend dev-backend dev-frontend test lint pipeline
+.PHONY: setup setup-backend setup-frontend train train-profiles train-supervised train-rl test lint build dev-backend dev-frontend serve
 
 setup: setup-backend setup-frontend
-
 setup-backend:
-	uv sync --extra dev
-
+	uv sync --locked
 setup-frontend:
-	cd frontend && pnpm install
-
-dev-backend:
-	uv run uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
-
-dev-frontend:
-	cd frontend && pnpm dev
-
+	cd frontend && npm ci
+train:
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --locked python -m scripts.train_pipeline
+train-profiles:
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --locked python -m scripts.train_pipeline --stage profiles
+train-supervised:
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --locked python -m scripts.train_pipeline --stage supervised
+train-rl:
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --locked python -m scripts.train_pipeline --stage rl
 test:
-	uv run pytest -v
-
+	uv run --locked pytest -q
 lint:
-	uv run ruff check quant backend scripts tests
-
-pipeline:
-	uv run python scripts/fetch_data.py
-	uv run python scripts/build_factors.py
-	uv run python scripts/train_pipeline.py
+	uv run --locked ruff check charging backend scripts tests
+build:
+	cd frontend && npm run build
+dev-backend:
+	uv run --locked uvicorn backend.main:app --host 127.0.0.1 --port 8002
+dev-frontend:
+	cd frontend && npm run dev
+serve: dev-backend

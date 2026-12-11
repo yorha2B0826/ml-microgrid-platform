@@ -1,21 +1,7 @@
 services:
-  backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+  platform:
+    build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8002:8002"
     volumes:
-      - ./data:/app/data
-      - ./artifacts:/app/artifacts
-    env_file:
-      - .env.example
-
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    ports:
-      - "5173:80"
-    depends_on:
-      - backend
+      - ./data/raw:/app/data/raw

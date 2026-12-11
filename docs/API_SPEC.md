@@ -1,78 +1,29 @@
-# OpenAPI 接口契约（成员 4 前后端与模型组对齐文档）
+# API 契约
 
-所有业务接口挂载在 `/api/v1` 前缀下，FastAPI 自动生成交互文档地址：`http://localhost:8000/docs`。
+FastAPI 交互文档地址：`http://127.0.0.1:8002/docs`。
 
-## 1. 健康检查
-- `GET /api/v1/health`
-- 返回服务状态、运行模式（`mock` / `live`）及已预加载的三类模型清单。
+| 方法 | 路径 | 用途 | 负责方 |
+| --- | --- | --- | --- |
+| GET | `/api/health` | 服务状态与测试窗数量 | 成员 4 |
+| GET | `/api/dataset` | 数据来源、SHA-256 校验和与 2019/2020/2021 划分统计 | 成员 1 & 4 |
+| GET | `/api/profiles/report` | PCA 散点、K-Means、DBSCAN 与验证集参数扫表 | 成员 1 & 4 |
+| GET | `/api/prediction/report` | 2020 扩展窗验证、2021 测试对比、AC/DC 分桩与课程模型表 | 成员 2 & 4 |
+| POST | `/api/prediction/session` | 插枪实时推理：预测短停风险、停留时长和实际交付量 | 成员 2 & 4 |
+| GET | `/api/dispatch/report` | 规则与 RL 策略测试对比、验证收敛曲线和线性规划上界 | 成员 3 & 4 |
+| GET | `/api/dispatch/replay/{window}?strategy=Q-learning` | 在指定测试周实时回放所选策略与 FIFO | 成员 3 & 4 |
 
-## 2. 无监督：市场状态看板（聚类 + PCA）
-- `GET /api/v1/regime/overview`
-- Query 参数：
-  - `method`: `kmeans` | `hierarchical` | `dbscan` | `gmm`（默认 `kmeans`）
-  - `start_date`: `YYYY-MM-DD`（可选）
-  - `end_date`: `YYYY-MM-DD`（可选）
-- 响应字段：
-  - `metrics`: `{ silhouette_score, avg_persistence_days, noise_ratio, panic_state_return_var }`
-  - `elbow_curve`: `[{ k, sse, silhouette }]`（SSE 肘部法则与轮廓系数随 K 变化）
-  - `timeline`: `[{ date, open, high, low, close, volume, regime_id, regime_label, position_cap }]`
-  - `scatter_2d`: `[{ date, x, y, regime_id, regime_label }]`（PCA 二维投影坐标）
+### 插枪推理请求示例
 
-## 3. 监督学习：多因子选股与信号评估页（回归 + 分类）
-- `GET /api/v1/factors/analysis`
-- Query 参数：
-  - `model`: `lightgbm` | `gbdt` | `ridge` | `elasticnet`（默认 `lightgbm`）
-  - `meta_model`: `rf` | `lr` | `svm`（默认 `rf`）
-  - `horizon`: 预测周期天数（默认 `5`）
-- 响应字段：
-  - `summary`: `{ mean_ic, mean_rank_ic, icir, rank_icir, pr_auc, roc_auc, brier_score }`
-  - `ic_series`: `[{ date, ic, rank_ic }]`
-  - `quantile_nav`: `{ dates, q1, q2, q3, q4, q5, long_short }`
-  - `feature_importance`: `[{ factor, importance }]`（树模型/线性系数重要性）
-  - `permutation_importance`: `[{ factor, mean_drop, std_drop }]`（置换特征重要性，对应课程第 2 讲）
-  - `calibration_curve`: `[{ prob_pred, prob_true, count }]`（分类概率校准曲线）
+```json
+{"arrival":"2021-08-11T10:00","device":"DC","declared_hours":1.5,"declared_kwh":12}
+```
 
-## 4. 强化学习：动态仓位决策与回测对比页（MDP + Q-Learning / SARSA）
-- `POST /api/v1/backtest/run`
-- Request Body：
-  ```json
-  {
-    "alpha_model": "lightgbm",
-    "regime_model": "kmeans",
-    "meta_model": "rf",
-    "rl_policy": "q_learning",
-    "top_pct": 0.10,
-    "prob_threshold": 0.50,
-    "cost_bps": 15.0,
-    "drawdown_penalty": 2.0,
-    "enable_meta_labeling": true,
-    "panic_position_cap": 0.40
-  }
-  ```
-  - `rl_policy`: `q_learning` | `sarsa` | `rule` | `full_invest`
-- 响应字段：
-  - `run_id`: 回测任务 ID（持久化至 SQLite）
-  - `created_at`: UTC 运行时间；`params`: 保存的完整请求参数
-  - `rl_policy`: 实际使用的仓位策略；`mode`: `mock` 或 `live`（当前为 `mock`）
-  - `elapsed_ms`: 接口执行耗时（目标 < 1500ms）
-  - `metrics`: `{ annual_return, benchmark_return, excess_return, sharpe, sortino, max_drawdown, calmar, annual_turnover, avg_position }`
-  - `curves`: `{ dates, strategy_nav, benchmark_nav, excess_nav, drawdown, position_ratio }`
-  - `q_table_heatmap`: `[{ state_label, regime_id, signal_bin, dd_bin, best_action, q_values }]`（27×4 Q-Table 热力图数据）
-  - `episode_rewards`: `[{ episode, reward }]`（RL 训练收敛曲线）
+- `arrival` 使用站点本地无时区时间（`America/Los_Angeles`），传入带时区后缀返回 `422`；
+- `device` 取 `AC` 或 `DC`；`declared_hours`、`declared_kwh` 可省略或传 `null`；
+- 实际离场时刻与历史实际交付量不属于推理输入。
 
-- `GET /api/v1/backtest/history`
-  - 返回最近的回测参数与指标记录列表，按运行编号倒序；`limit` 默认 20，可取 1–100。
-  - 列表不含曲线；`has_snapshot` 表示能否恢复，旧记录的 `mode` 为 `null`。
-- `GET /api/v1/backtest/history/{run_id}`
-  - 返回运行时保存的完整响应，包括曲线、Q-Table 与训练奖励，不重新运行。
-  - 缺少快照的旧记录返回 `404 snapshot_unavailable`；不存在的编号返回 `404 run_not_found`。
+### 回放窗口约束
 
-## 5. 三模型联合诊断页（实时推理）
-- `GET /api/v1/diagnose/{symbol}?trade_date=YYYY-MM-DD&rl_policy=q_learning`
-- 响应字段：
-  - `symbol`, `name`, `trade_date`
-  - `regime`: `{ regime_id, regime_label, pca_x, pca_y }`（无监督输出）
-  - `alpha`: `{ score, rank_pct, selected }`（监督回归输出）
-  - `meta`: `{ win_prob, passed_filter }`（监督分类输出）
-  - `rl_decision`: `{ policy, state_label, target_gross_position, suggested_stock_weight, q_values }`（强化学习查表输出）
-  - `shap_waterfall`: `{ base_value, features: [{ name, value, shap_value }] }`
+- 回放窗口以起始日（如 `2021-01-01`）为路径 ID，截止日不含在窗口内；
+- 每个 15 分钟时隙依次返回 `[power_kw, shortfall_kwh, tariff, connected]`；
+- 未知测试窗返回 `404`，未知策略返回 `422`。

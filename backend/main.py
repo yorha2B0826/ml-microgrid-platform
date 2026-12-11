@@ -1,38 +1,28 @@
-"""FastAPI application entrypoint."""
-
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from threadpoolctl import threadpool_limits
 
-from backend.config import settings
-from backend.db import init_db
-from backend.routers import backtest, diagnose, factors, health, regime
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    init_db()
-    # TODO (Member C): Preload .joblib models & Parquet feature caches into memory here.
-    yield
+from backend.routers import dispatch, health, prediction, profiles
+from backend.service import ChargingService
+from charging.config import ROOT
 
 
-app = FastAPI(
-    title=settings.app_name,
-    version="0.1.0",
-    lifespan=lifespan,
-)
+def create_app(serve_frontend=True):
+    @asynccontextmanager
+    async def lifespan(app):
+        with threadpool_limits(limits=1):
+            app.state.charging = ChargingService()
+            yield
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    app = FastAPI(title="园区充电调度实验台", version="1.0.0", lifespan=lifespan)
+    for module in (health, profiles, prediction, dispatch):
+        app.include_router(module.router, prefix="/api")
+    dist = ROOT / "frontend" / "dist"
+    if serve_frontend and dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
+    return app
 
-app.include_router(health.router, prefix=settings.api_prefix, tags=["Health"])
-app.include_router(regime.router, prefix=settings.api_prefix, tags=["Regime"])
-app.include_router(factors.router, prefix=settings.api_prefix, tags=["Factors"])
-app.include_router(backtest.router, prefix=settings.api_prefix, tags=["Backtest"])
-app.include_router(diagnose.router, prefix=settings.api_prefix, tags=["Diagnose"])
+
+app = create_app()

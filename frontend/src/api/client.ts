@@ -1,76 +1,68 @@
-import axios from "axios";
-
-export const apiClient = axios.create({
-  baseURL: "/api/v1",
-  timeout: 15000,
-});
-
-export interface RegimeOverview {
-  metrics: Record<string, number>;
-  timeline: { date: string; open: number; high: number; low: number; close: number; volume: number; regime_id: number; regime_label: string; position_cap: number }[];
-  scatter_2d: { date: string; x: number; y: number; regime_id: number; regime_label: string }[];
-  elbow_curve: { k: number; sse: number; silhouette: number }[];
+export type Point = [number, number]
+export interface Classification { auc: number; ap: number; f1: number; recall: number; precision: number; matrix: number[][] }
+export interface Regression { mae: number; r2: number }
+export interface Metrics { classification: Classification; energy: Regression; duration: Regression }
+export interface Dataset {
+  raw: number; source: string; generated_at: string
+  splits: Record<string, { start: string; end_exclusive: string; sessions: number; fast: number; declared: number }>
+}
+export interface Profiles {
+  kmeans: ClusterMetrics & { k: number }; dbscan: ClusterMetrics & { eps: number; min_samples: number }
+  pca_variance: number; points: [number, number, number, number][]
+  means: { label: number; count: number; arrival: number; dwell: number; energy: number }[]
+  k_trials: (ClusterMetrics & { k: number })[]
+  db_trials: (ClusterMetrics & { eps: number; min_samples: number })[]
+}
+interface ClusterMetrics { silhouette: number | null; coverage: number; clusters: number; noise: number }
+export interface Prediction {
+  selected: string; threshold: number; positive_rate: number
+  validation: Record<string, Metrics>; test: Record<string, Metrics>
+  groups: Record<string, Metrics & { sessions: number }>
+  folds: { month: string; validation: number; metrics: Record<string, Metrics> | null }[]
+  roc: Point[]; pr: Point[]
+  course_models: { name: string; validation: Classification; test: Classification }[]
+}
+export interface Arrival {
+  arrival: string; device: 'AC' | 'DC'; declared_hours: number | null; declared_kwh: number | null
+}
+export interface ArrivalResult { predicted_hours: number; predicted_kwh: number; short_score: number; threshold: number; short_stay: boolean }
+export interface Totals {
+  energy: number; shortfall: number; target: number; sessions: number; cost: number; peak: number
+  completion_energy: number; completion_rate: number; reward: number; mean_episode_peak: number
+}
+export interface Dispatch {
+  recommended: string; site_kw: number; port_kw: number; fast_kw: number; oracle_kwh: number; step_hours: number
+  counts: Record<string, { episodes: number; sessions: number }>
+  strategies: Record<string, { total: Totals; episodes: (Totals & { start: string; end: string })[] }>
+  td: Record<string, { traces: { episodes: number; reward: number }[][]; selected_episode: number }>
+}
+export interface Replay {
+  start: string; end_exclusive: string
+  strategies: Record<string, { metrics: Totals; series: [number, number, number, number][] }>
 }
 
-export interface FactorAnalysis {
-  model: string;
-  meta_model: string;
-  horizon: number;
-  summary: Record<string, number | null>;
-  ic_series: { date: string; ic: number | null; rank_ic: number | null }[];
-  quantile_nav: { dates: string[] } & Record<"q1" | "q2" | "q3" | "q4" | "q5" | "long_short", number[]>;
-  feature_importance: { factor: string; importance: number }[];
-  permutation_importance: { factor: string; mean_drop: number; std_drop: number }[];
-  calibration_curve: { prob_pred: number; prob_true: number; count: number }[];
+async function get<T>(url: string, body?: object): Promise<T> {
+  const response = await fetch('/api/' + url, body && {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })
+  const result = await response.json()
+  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '请求参数无效')
+  return result
 }
 
-export interface StockDiagnosis {
-  symbol: string;
-  name: string;
-  trade_date: string;
-  regime: { regime_id: number; regime_label: string; pca_x: number; pca_y: number };
-  alpha: { score: number; rank_pct: number; selected: boolean };
-  meta: { win_prob: number; passed_filter: boolean };
-  rl_decision: { state_label: string; policy: string; target_gross_position: number; suggested_stock_weight: number; q_values: number[] };
-  shap_waterfall: { base_value: number; features: { name: string; value: number; shap_value: number }[] };
+export const api = {
+  dataset: () => get<Dataset>('dataset'),
+  profiles: () => get<Profiles>('profiles/report'),
+  prediction: () => get<Prediction>('prediction/report'),
+  dispatch: () => get<Dispatch>('dispatch/report'),
+  predict: (arrival: Arrival) => get<ArrivalResult>('prediction/session', arrival),
+  replay: (window: string, strategy: string) => get<Replay>(
+    'dispatch/replay/' + encodeURIComponent(window) + '?strategy=' + encodeURIComponent(strategy),
+  ),
 }
 
-export interface BacktestParams {
-  alpha_model: "lightgbm" | "gbdt" | "ridge" | "elasticnet";
-  regime_model: "kmeans" | "hierarchical" | "dbscan" | "gmm";
-  meta_model: "rf" | "lr" | "svm";
-  rl_policy: "q_learning" | "sarsa" | "rule" | "full_invest";
-  top_pct: number;
-  prob_threshold: number;
-  cost_bps: number;
-  drawdown_penalty: number;
-  enable_meta_labeling: boolean;
-  panic_position_cap: number;
+export function num(value: number | null | undefined, digits = 2) {
+  return value == null ? '—' : value.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
-
-export interface BacktestHistoryItem {
-  run_id: number;
-  created_at: string;
-  elapsed_ms: number;
-  params: BacktestParams;
-  metrics: Record<string, number>;
-  has_snapshot?: boolean;
-  mode?: "mock" | "live" | null;
-}
-
-export interface BacktestResult extends Pick<BacktestHistoryItem, "run_id" | "elapsed_ms" | "metrics"> {
-  created_at?: string;
-  params?: BacktestParams;
-  mode?: "mock" | "live";
-  rl_policy?: BacktestParams["rl_policy"];
-  curves: {
-    dates: string[];
-    strategy_nav: number[];
-    benchmark_nav: number[];
-    excess_nav: number[];
-    drawdown: number[];
-    position_ratio: number[];
-  };
-  q_table_heatmap: { state_label: string; regime_id: number; signal_bin: number; dd_bin: number; best_action: number; q_values: number[] }[];
-  episode_rewards: { episode: number; reward: number }[];
-}
+export const pct = (value: number) => num(value * 100, 1) + '%'
+export const colors = ['#13866b', '#bf7832', '#7765ae', '#4476a9', '#bb5573', '#6e9048']
