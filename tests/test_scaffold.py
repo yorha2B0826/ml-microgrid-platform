@@ -25,7 +25,6 @@ from microgrid.features.grid_features import (
     build_supervised_features,
 )
 from microgrid.models.rl_arbitrage import train_rl_arbitrage
-from microgrid.models.supervised import train_supervised_models
 from microgrid.models.unsupervised import train_unsupervised_regimes
 
 
@@ -72,13 +71,9 @@ def test_bess_simulator_and_rule_baselines() -> None:
 def test_todo_placeholders_raise_not_implemented() -> None:
     ds = load_opsd_dk1()
     daily = build_daily_profiles(ds)
-    sup = build_supervised_features(ds)
-    mh = build_multi_horizon_features(ds)
 
     with pytest.raises(NotImplementedError):
         train_unsupervised_regimes(ds, daily)
-    with pytest.raises(NotImplementedError):
-        train_supervised_models(ds, sup, mh)
     with pytest.raises(NotImplementedError):
         train_rl_arbitrage(ds, ds.price_eur_mwh, ds.price_eur_mwh)
     with pytest.raises(NotImplementedError):
