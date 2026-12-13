@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 120" fill="none">
+  <!-- 海岸和风机是装饰插画，不代表测量数据。 -->
+  <path d="M0 109Q61 84 119 96T265 80T480 78V120H0Z" fill="#cceeff"/>
+  <path d="M0 119Q102 92 197 105T339 94T480 92V120Z" fill="#a8def6"/>
+  <g stroke="#5ca9ce" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m245 89 1-52 2 52m-2-52-3-33 5 25-2 8 29 14-22-8-7-6-24 21 17-19z"/>
+    <path d="m342 83 1-36 2 36m-2-36 14-20-9 17-5 3 11 20-10-14-1-6-24-3 18-1z"/>
+    <path d="m169 96 1-29 1 29m-1-29-4-20 6 16-2 4 18 7-14-3-4-4-12 13 8-12z"/>
+  </g>
+</svg>

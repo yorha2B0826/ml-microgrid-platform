@@ -1,55 +1,296 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { api, num, pct, type DispatchSimResult } from '../api/client'
+import { computed, reactive, ref } from 'vue'
+import {
+  api,
+  num,
+  pct,
+  sortByTime,
+  type DispatchSimPayload,
+  type DispatchSimResult,
+} from '../api/client'
 import { useResearch } from '../api/useResearch'
-
-const { data, error } = useResearch(api.dispatch)
-const simResult = ref<DispatchSimResult | null>(null)
-const simError = ref<string | null>(null)
-
-async function runSampleSim() {
-  simError.value = null
+import ResearchChart from '../components/ResearchChart.vue'
+import LoadState from '../components/LoadState.vue'
+import SourceBadge from '../components/SourceBadge.vue'
+const { data, error, loading, reload } = useResearch(api.dispatch)
+const sample = {
+  soc_mwh: 0.5,
+  hour: 3,
+  price_now_eur_mwh: -10,
+  roll_mean_24h_eur_mwh: 25,
+  pred_mean_6h_eur_mwh: 22,
+  pred_mean_24h_eur_mwh: 28,
+}
+const form = reactive<DispatchSimPayload>({ ...sample })
+const fields = [
+  { key: 'soc_mwh', label: '电池余量 (MWh)', min: 0, max: 2, step: 'any' },
+  { key: 'hour', label: '当地小时 (0–23)', min: 0, max: 23, step: '1' },
+  { key: 'price_now_eur_mwh', label: '当前电价 (EUR/MWh)', step: 'any' },
+  { key: 'roll_mean_24h_eur_mwh', label: '过去 24h 均价 (EUR/MWh)', step: 'any' },
+  { key: 'pred_mean_6h_eur_mwh', label: '未来 6h 预测均价 (EUR/MWh)', step: 'any' },
+  { key: 'pred_mean_24h_eur_mwh', label: '未来 24h 预测均价 (EUR/MWh)', step: 'any' },
+] as const
+const simResult = ref<DispatchSimResult>()
+const simError = ref('')
+const simLoading = ref(false)
+const submitted = ref('')
+const stale = computed(() => simResult.value && submitted.value !== JSON.stringify(form))
+const selectedPeriod = ref<'val' | 'test'>('test')
+const oracle = computed(
+  () => data.value?.lp_oracle_upper_bound[`${selectedPeriod.value}_net_profit_eur`],
+)
+const gains = computed(() => ({
+  grid: { top: 40, bottom: 20, left: 16, right: 22, containLabel: true },
+  yAxis: {
+    type: 'category',
+    inverse: true,
+    data: data.value?.strategies.map((row) => row.strategy) ?? [],
+    axisLabel: { width: 105, overflow: 'truncate' },
+  },
+  // markLine 不参与自动缩放，显式纳入 Oracle，避免上限超出图外。
+  xAxis: {
+    type: 'value', name: 'EUR', nameLocation: 'middle', nameGap: 23,
+    max: ({ max }: { max: number }) => Math.max(max, (oracle.value ?? max) * 1.09, 0),
+    min: ({ min }: { min: number }) => Math.min(min, (oracle.value ?? min) * 1.09, 0),
+    axisLabel: { formatter: (value: number) => num(value, 0) },
+  },
+  series: [
+    {
+      name: '策略净收益',
+      type: 'bar',
+      data: data.value?.strategies.map((row) => row[selectedPeriod.value].net_profit_eur) ?? [],
+      markLine: {
+        symbol: 'none',
+        label: { formatter: 'LP Oracle', position: 'insideStartTop' },
+        lineStyle: { color: '#875300', width: 2, type: 'dashed' },
+        data: [{ xAxis: oracle.value }],
+      },
+    },
+  ],
+}))
+const rows = computed(() => sortByTime(data.value?.sample_week_trajectory || []))
+const timeIndex = ref(0)
+const timeRow = computed(() => rows.value[timeIndex.value])
+const actionNames = ['充电', '静置', '放电']
+// 由动作 ID 映射的是策略指令功率，不是电池实际吞吐功率。
+const commandMw = [0.5, 0, -0.5]
+const timestamps = computed(() => rows.value.map((point) => point.timestamp))
+const tooltipRow = (index: number) => {
+  const row = rows.value[index]
+  if (!row) return ''
+  return `${row.timestamp}\n电价 ${num(row.price_eur_mwh)} EUR/MWh\n${actionNames[row.action_id]} ${num(commandMw[row.action_id], 1)} MW\n储能 ${num(row.soc_before_mwh, 3)} → ${num(row.soc_after_mwh, 3)} MWh`
+}
+const trajectory = computed(() => ({
+  grid: [28, 153, 278].map((top) => ({ top, height: 77, left: 68, right: 25 })),
+  axisPointer: { link: [{ xAxisIndex: 'all' }], label: { show: false } },
+  tooltip: {
+    trigger: 'axis',
+    confine: true,
+    renderMode: 'richText',
+    axisPointer: { type: 'line' },
+    formatter: (items: { dataIndex: number }[]) => tooltipRow(items[0]?.dataIndex),
+  },
+  xAxis: [0, 1, 2].map((i) => ({
+    gridIndex: i,
+    type: 'category',
+    data: timestamps.value,
+    axisLabel: { show: i === 2, formatter: (text: string) => text.slice(5, 16).replace('T', ' ') },
+    axisTick: { show: i === 2 },
+  })),
+  yAxis: ['EUR/MWh', 'MWh', 'MW'].map((name, gridIndex) => ({
+    gridIndex,
+    name,
+    type: 'value',
+    splitNumber: 2,
+    nameGap: 10,
+  })),
+  dataZoom: [
+    { type: 'inside', xAxisIndex: [0, 1, 2] },
+    { type: 'slider', xAxisIndex: [0, 1, 2], bottom: 10 },
+  ],
+  series: [
+    {
+      name: '电价',
+      type: 'line',
+      showSymbol: rows.value.length < 20,
+      data: rows.value.map((row) => row.price_eur_mwh),
+    },
+    {
+      name: '动作前 SOC',
+      type: 'line',
+      lineStyle: { type: 'dashed' },
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      showSymbol: rows.value.length < 20,
+      data: rows.value.map((row) => row.soc_before_mwh),
+    },
+    {
+      name: '动作后 SOC',
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      showSymbol: rows.value.length < 20,
+      data: rows.value.map((row) => row.soc_after_mwh),
+    },
+    {
+      name: '策略指令',
+      type: 'bar',
+      xAxisIndex: 2,
+      yAxisIndex: 2,
+      data: rows.value.map((row) => commandMw[row.action_id]),
+    },
+  ],
+}))
+async function submit() {
+  if (simLoading.value) return
+  const request = { ...form }
+  if (
+    !fields.every(({ key }) => Number.isFinite(request[key])) ||
+    !Number.isInteger(request.hour) ||
+    request.hour < 0 ||
+    request.hour > 23 ||
+    request.soc_mwh < 0 ||
+    request.soc_mwh > 2
+  ) {
+    simError.value = '请输入有限数值：电池余量 0–2 MWh，小时为 0–23 的整数。'
+    return
+  }
+  simLoading.value = true
+  simError.value = ''
   try {
-    simResult.value = await api.simulateDispatch({
-      soc_mwh: 0.6,
-      hour: 3,
-      price_now_eur_mwh: -5.0,
-      roll_mean_24h_eur_mwh: 26.0,
-      pred_mean_6h_eur_mwh: 22.0,
-      pred_mean_24h_eur_mwh: 29.0,
-    })
-  } catch (e) {
-    simError.value = e instanceof Error ? e.message : '仿真请求失败'
+    simResult.value = await api.simulateDispatch(request)
+    submitted.value = JSON.stringify(request)
+  } catch (cause) {
+    simError.value = cause instanceof Error ? cause.message : '仿真请求失败'
+  } finally {
+    simLoading.value = false
   }
 }
 </script>
-
 <template>
-  <section class="panel">
-    <h2>成员 3：强化学习（2 MWh / 0.5 MW 储能电站跨时段套利调度）</h2>
-    <p v-if="data?.is_mock">当前展示为 Mock 占位数据，待成员 3 运行 <code>make train-rl</code> 产出真实 <code>dispatch.json</code> 后自动切换。TODO (成员 4)：补充收益柱状图、LP Oracle 对比与 168h 电价-SOC 联动轨迹图。</p>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <div v-if="data" class="scroll">
-      <table>
-        <thead><tr><th>策略</th><th>类别</th><th>VAL 净收益 (€)</th><th>VAL 上限捕获</th><th>TEST 净收益 (€)</th><th>TEST 上限捕获</th><th>TEST 循环数</th><th>单循环收益 (€)</th></tr></thead>
-        <tbody>
-          <tr v-for="row in data.strategies" :key="row.strategy">
-            <th>{{ row.strategy }}</th>
-            <td>{{ row.category }}</td>
-            <td>{{ num(row.val.net_profit_eur, 1) }}</td>
-            <td>{{ pct(row.val.oracle_capture_ratio) }}</td>
-            <td>{{ num(row.test.net_profit_eur, 1) }}</td>
-            <td>{{ pct(row.test.oracle_capture_ratio) }}</td>
-            <td>{{ num(row.test.equivalent_cycles, 1) }}</td>
-            <td>{{ num(row.test.profit_per_cycle_eur, 2) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p style="margin-top: 1rem">
-        <button type="button" @click="runSampleSim">测试单小时实时决策接口（负电价场景）</button>
-        <span v-if="simResult" style="margin-left: 0.75rem">推荐动作：<strong>{{ simResult.action_name }}</strong>（策略：{{ simResult.algorithm }}）</span>
-        <span v-if="simError" class="error">{{ simError }}</span>
-      </p>
-    </div>
+  <section class="page-title">
+    <h1>储能调度</h1>
+  </section>
+  <div class="grid dispatch-grid">
+    <section class="panel">
+      <h2>策略净收益与理论上限</h2>
+      <p>LP Oracle 是事后全知上限，不可执行。</p>
+      <LoadState :error="error" :loading="loading && !data" @retry="reload" />
+      <template v-if="data"
+        ><div class="toolbar">
+          <SourceBadge :mock="data.is_mock" real="真实回测" example="示例回测" />
+          <div class="segmented">
+            <button
+              type="button"
+              :aria-pressed="selectedPeriod === 'val'"
+              @click="selectedPeriod = 'val'"
+            >
+              验证集</button
+            ><button
+              type="button"
+              :aria-pressed="selectedPeriod === 'test'"
+              @click="selectedPeriod = 'test'"
+            >
+              测试集
+            </button>
+          </div>
+        </div>
+        <ResearchChart
+          v-if="data.strategies.length"
+          :option="gains"
+          label="策略净收益和对应时期 LP Oracle 上限"
+        />
+        <p v-else class="empty">暂无策略记录。</p>
+        <p>本期 Oracle：{{ num(oracle, 1) }} EUR · 报告推荐：{{ data.recommended_algorithm }}</p>
+        <div v-if="data.strategies.length" class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>策略</th>
+                <th>净收益 EUR</th>
+                <th>上限捕获</th>
+                <th>等效循环</th>
+                <th>单循环收益 EUR</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in data.strategies"
+                :key="row.strategy"
+                :class="{ highlight: row.strategy === data.recommended_algorithm }"
+              >
+                <th scope="row">{{ row.strategy }}</th>
+                <td>{{ num(row[selectedPeriod].net_profit_eur, 1) }}</td>
+                <td>{{ pct(row[selectedPeriod].oracle_capture_ratio) }}</td>
+                <td>{{ num(row[selectedPeriod].equivalent_cycles, 1) }}</td>
+                <td>{{ num(row[selectedPeriod].profit_per_cycle_eur, 2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </section>
+    <section class="panel sim-card">
+      <h2>单小时仿真</h2>
+      <form @submit.prevent="submit">
+        <div class="form-grid">
+          <label v-for="field in fields" :key="field.key"
+            >{{ field.label
+            }}<input
+              v-model.number="form[field.key]"
+              type="number"
+              :min="'min' in field ? field.min : undefined"
+              :max="'max' in field ? field.max : undefined"
+              :step="field.step"
+              :disabled="simLoading"
+              required
+          /></label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" :disabled="simLoading">
+            {{ simLoading ? '计算中…' : '提交单小时决策' }}</button
+          ><button
+            class="secondary"
+            type="button"
+            :disabled="simLoading"
+            @click="Object.assign(form, sample); simError = ''"
+          >
+            填入负价例
+          </button>
+        </div>
+      </form>
+      <p v-if="simError" class="error" role="alert">{{ simError }}</p>
+      <div v-if="simResult" class="result-card" aria-live="polite">
+        <SourceBadge :mock="simResult.is_mock" real="真实策略表" example="示例策略" /><strong>{{
+          simResult.action_name
+        }}</strong>
+        <p>
+          算法：{{ simResult.algorithm }} · 状态 ID：{{ simResult.state_id }} · 动作 ID：{{
+            simResult.action_id
+          }}
+        </p>
+        <p>
+          策略指令功率：<b>{{ num(simResult.power_mw, 1) }} MW</b>
+        </p>
+        <p v-if="stale || simError" class="note">当前显示上一次的结果；请重新提交。</p>
+      </div>
+    </section>
+  </div>
+  <section v-if="data" class="panel">
+    <h2>储能调度轨迹</h2>
+    <p>{{ rows.length }} 个时点 · 测试集</p>
+    <template v-if="rows.length"
+      ><ResearchChart
+        :option="trajectory"
+        class="trajectory"
+        label="同一时间轴上的电价、动作前后电量与指令功率"
+      /><label
+        >选择轨迹时点<select v-model="timeIndex">
+          <option v-for="(row, i) in rows" :key="i" :value="i">{{ row.timestamp }}</option>
+        </select></label
+      >
+      <pre v-if="timeRow" class="trace-summary" aria-live="polite">{{ tooltipRow(timeIndex) }}</pre>
+    </template>
+    <p v-else class="empty">暂无轨迹点。</p>
   </section>
 </template>

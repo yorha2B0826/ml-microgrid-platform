@@ -7,4 +7,4 @@ router = APIRouter(tags=["profiles"])
 
 @router.get("/profiles")
 def get_profiles(request: Request) -> dict:
-    return request.app.state.microgrid.profiles
+    return request.app.state.microgrid.report("profiles")

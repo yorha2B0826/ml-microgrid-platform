@@ -7,4 +7,4 @@ router = APIRouter(tags=["prediction"])
 
 @router.get("/prediction")
 def get_prediction(request: Request) -> dict:
-    return request.app.state.microgrid.prediction
+    return request.app.state.microgrid.report("prediction")

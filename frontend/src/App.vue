@@ -1,26 +1,18 @@
 <script setup lang="ts">
 import { RouterLink, RouterView } from 'vue-router'
-import { api, num } from './api/client'
-import { useResearch } from './api/useResearch'
-const { data, error } = useResearch(api.dataset)
+// 导航沿用已有路由，图形只作辅助，不替代中文标签。
+const links = [
+  ['/', '总览', 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
+  ['/profiles', '运行态', 'M3 17l5-8 5 5 7-10 M3 21h18'],
+  ['/prediction', '预测', 'M3 18l6-7 4 3 8-10 M16 4h5v5'],
+  ['/dispatch', '调度', 'M3 7h7m4 0h7M3 17h11m4 0h3 M10 4v6m5 4v6'],
+] as const
 </script>
-
 <template>
-  <div class="shell">
-    <aside class="sidebar">
-      <RouterLink class="brand" to="/"><span>⚡</span><div>微电网储能台<small>OPSD DK_1</small></div></RouterLink>
-      <nav aria-label="实验模块">
-        <RouterLink to="/"><b aria-hidden="true">▦</b>平台总览</RouterLink>
-        <RouterLink to="/profiles"><b aria-hidden="true">◈</b>运行态聚类</RouterLink>
-        <RouterLink to="/prediction"><b aria-hidden="true">∿</b>电价与负荷预测</RouterLink>
-        <RouterLink to="/dispatch"><b aria-hidden="true">⚡</b>储能套利调度</RouterLink>
-      </nav>
-      <div class="sidebar-note">OPSD 欧洲实测电网<strong>{{ data ? num(data.total_hours, 0) + ' 小时实测' : '加载中…' }}</strong></div>
-    </aside>
-    <main>
-      <header class="topbar"><span>智能微电网 / 风光预测与储能套利</span><span class="status">{{ data ? '数据已就绪' : error || '连接后端…' }}</span></header>
-      <div class="content"><RouterView /></div>
-      <footer>数据来源：Open Power System Data (DK_1 丹麦西部，CC-BY-4.0)。<a v-if="data" :href="data.source_url" target="_blank" rel="noreferrer">官方数据源</a></footer>
-    </main>
-  </div>
+  <header class="mast"><div class="mast-inner">
+    <RouterLink class="brand" to="/"><svg aria-hidden="true" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#087cb9"/><path d="m5 22 7-1 4-12 3 18 4-12 3 4h5" fill="none" stroke="white" stroke-width="2.4" stroke-linejoin="round"/></svg>微电网决策台</RouterLink>
+    <nav aria-label="研究模块"><RouterLink v-for="[to, name, icon] in links" :key="to" :to="to"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon"/></svg>{{ name }}</RouterLink></nav>
+    <span class="region">丹麦西部 <b>DK_1</b></span>
+  </div></header>
+  <main class="content"><RouterView /></main>
 </template>

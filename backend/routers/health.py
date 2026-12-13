@@ -2,6 +2,8 @@
 
 from fastapi import APIRouter, Request
 
+from microgrid.config import DATASET_REGION
+
 router = APIRouter(tags=["health"])
 
 
@@ -10,15 +12,14 @@ def health(request: Request) -> dict:
     svc = request.app.state.microgrid
     return {
         "status": "ok",
-        "dataset_region": svc.dataset["region"],
+        "dataset_region": DATASET_REGION,
+        # 沿用报告就绪口径，不将它解释为可执行实时仿真。
         "models_ready": {
-            "profiles": not svc.profiles.get("is_mock", False),
-            "prediction": not svc.prediction.get("is_mock", False),
-            "dispatch": not svc.dispatch.get("is_mock", False),
+            name: isinstance(report, dict) and not report["is_mock"] for name, report in svc.reports.items()
         },
     }
 
 
 @router.get("/dataset")
 def dataset(request: Request) -> dict:
-    return request.app.state.microgrid.dataset
+    return request.app.state.microgrid.dataset_summary()
