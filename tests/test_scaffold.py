@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,7 +16,7 @@ from microgrid.backtest.bess_env import (
     rule_idle,
 )
 from microgrid.backtest.oracle import solve_lp_oracle
-from microgrid.config import EXPECTED_SHA256_PREFIX, TEST_YEAR
+from microgrid.config import EXPECTED_SHA256_PREFIX, TEST_YEAR, TRAIN_END_YEAR
 from microgrid.data.opsd_loader import load_opsd_dk1
 from microgrid.features.grid_features import (
     DAILY_FEATURE_NAMES,
@@ -69,14 +70,43 @@ def test_bess_simulator_and_rule_baselines() -> None:
     assert th_res["net_profit_eur"] > 2500.0
 
 
-def test_todo_placeholders_raise_not_implemented() -> None:
+def test_daily_regime_selection_and_hourly_alignment() -> None:
     ds = load_opsd_dk1()
     daily = build_daily_profiles(ds)
+    result = train_unsupervised_regimes(ds, daily)
+    models = result.model_bundle
+    train = daily.features[daily.day_years <= TRAIN_END_YEAR]
+    np.testing.assert_allclose(models["scaler"].center_, np.median(train, axis=0))
+    assert models["pca"].n_samples_ == len(train)
+    assert len(models["kmeans"].labels_) == len(models["dbscan"].labels_) == len(train)
+
+    report = result.report
+    kmeans = report["kmeans"]
+    assert [row["k"] for row in kmeans["sweep"]] == [2, 3, 4, 5]
+    assert kmeans["selected_k"] == max(kmeans["sweep"], key=lambda row: row["val_silhouette"])["k"]
+    dbscan = report["dbscan"]
+    valid = [row for row in dbscan["sweep"] if row["coverage"] >= 0.85 and row["silhouette"] is not None]
+    best = max(valid, key=lambda row: row["coverage"] * row["silhouette"])
+    assert (dbscan["selected_eps"], dbscan["selected_min_samples"]) == (best["eps"], best["min_samples"])
+
+    scatter = report["scatter_test"]
+    assert len(scatter) == sum(row["test_days"] for row in report["cluster_profiles_test"]) == 272
+    noise = sum(row["dbscan_cluster"] == -1 for row in scatter)
+    assert dbscan["test"]["noise_days"] == noise
+    assert dbscan["test"]["coverage"] == pytest.approx(1 - noise / len(scatter))
+
+    # 逐小时核对跨年和夏令时切换日，确保只能看到当天之前最近的完整日。
+    points = models["pca"].transform(models["scaler"].transform(daily.features))
+    labels = models["kmeans"].predict(points)
+    previous = np.searchsorted(daily.day_keys, ds.dates, side="left") - 1
+    np.testing.assert_array_equal(result.prev_day_regime_hourly, np.where(previous < 0, -1, labels[previous]))
+
+
+def test_todo_placeholders_raise_not_implemented() -> None:
+    ds = load_opsd_dk1()
     sup = build_supervised_features(ds)
     mh = build_multi_horizon_features(ds)
 
-    with pytest.raises(NotImplementedError):
-        train_unsupervised_regimes(ds, daily)
     with pytest.raises(NotImplementedError):
         train_supervised_models(ds, sup, mh)
     with pytest.raises(NotImplementedError):
