@@ -18,6 +18,8 @@ from sklearn.ensemble import (
     HistGradientBoostingRegressor,
     RandomForestClassifier,
     RandomForestRegressor,
+    VotingClassifier,
+    VotingRegressor,
 )
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import (
@@ -152,6 +154,38 @@ def _classifiers() -> dict:
                 random_state=SEED,
             )
             for leaves in (15, 31)
+        ]
+        + [
+            HistGradientBoostingClassifier(
+                max_iter=260,
+                learning_rate=0.05,
+                max_leaf_nodes=31,
+                min_samples_leaf=30,
+                l2_regularization=2.0,
+                early_stopping=False,
+                random_state=SEED,
+            )
+        ],
+        "Ensemble (HistGBDT + Logistic)": [
+            VotingClassifier(
+                estimators=[
+                    (
+                        "hgb",
+                        HistGradientBoostingClassifier(
+                            max_iter=260,
+                            learning_rate=0.05,
+                            max_leaf_nodes=31,
+                            min_samples_leaf=30,
+                            l2_regularization=2.0,
+                            early_stopping=False,
+                            random_state=SEED,
+                        ),
+                    ),
+                    ("lr", make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=1000))),
+                ],
+                voting="soft",
+                weights=[0.65, 0.35],
+            )
         ],
     }
 
@@ -183,6 +217,37 @@ def _regressors() -> dict:
                 random_state=SEED,
             )
             for leaves in (15, 31)
+        ]
+        + [
+            HistGradientBoostingRegressor(
+                max_iter=280,
+                learning_rate=0.05,
+                max_leaf_nodes=31,
+                min_samples_leaf=25,
+                l2_regularization=2.0,
+                early_stopping=False,
+                random_state=SEED,
+            )
+        ],
+        "Ensemble (HistGBDT + Ridge)": [
+            VotingRegressor(
+                estimators=[
+                    (
+                        "hgb",
+                        HistGradientBoostingRegressor(
+                            max_iter=280,
+                            learning_rate=0.05,
+                            max_leaf_nodes=31,
+                            min_samples_leaf=25,
+                            l2_regularization=2.0,
+                            early_stopping=False,
+                            random_state=SEED,
+                        ),
+                    ),
+                    ("ridge", make_pipeline(StandardScaler(), Ridge(alpha=10.0))),
+                ],
+                weights=[0.75, 0.25],
+            )
         ],
     }
 
@@ -371,14 +436,33 @@ def _horizon_forecast(
     ends = np.minimum(indices + horizon, ds.n_hours - 1)
     # The current upstream regime model has no per-vintage provenance for the early years.
     columns = [i for i in range(mh.X.shape[1]) if i != REGIME_COLUMN and i not in MULTI_FORECAST_COLUMNS]
+    hgb_l2 = HistGradientBoostingRegressor(
+        max_iter=260,
+        learning_rate=0.04,
+        max_leaf_nodes=23,
+        min_samples_leaf=35,
+        l2_regularization=3.0,
+        early_stopping=False,
+        random_state=SEED,
+    )
+    hgb_mae = HistGradientBoostingRegressor(
+        loss="absolute_error",
+        max_iter=260,
+        learning_rate=0.04,
+        max_leaf_nodes=23,
+        min_samples_leaf=35,
+        l2_regularization=3.0,
+        early_stopping=False,
+        random_state=SEED,
+    )
+    ridge = make_pipeline(StandardScaler(), Ridge(alpha=30.0))
     available = {
-        "Ridge": make_pipeline(StandardScaler(), Ridge(alpha=10.0)),
-        "HistGBDT": HistGradientBoostingRegressor(
-            max_iter=100,
-            max_leaf_nodes=15,
-            min_samples_leaf=35,
-            early_stopping=False,
-            random_state=SEED,
+        "Ridge": ridge,
+        "HistGBDT_L2": hgb_l2,
+        "HistGBDT_MAE": hgb_mae,
+        "Blend_HGB_Ridge": VotingRegressor(
+            estimators=[("hgb_l2", hgb_l2), ("hgb_mae", hgb_mae), ("ridge", ridge)],
+            weights=[0.45, 0.35, 0.20],
         ),
     }
     prediction = baseline.copy()

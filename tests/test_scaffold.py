@@ -25,7 +25,6 @@ from microgrid.features.grid_features import (
     build_multi_horizon_features,
     build_supervised_features,
 )
-from microgrid.models.rl_arbitrage import train_rl_arbitrage
 from microgrid.models.unsupervised import train_unsupervised_regimes
 
 
@@ -101,12 +100,12 @@ def test_daily_regime_selection_and_hourly_alignment() -> None:
     np.testing.assert_array_equal(result.prev_day_regime_hourly, np.where(previous < 0, -1, labels[previous]))
 
 
-def test_todo_placeholders_raise_not_implemented() -> None:
+def test_lp_oracle_dominates_rule_baselines() -> None:
     ds = load_opsd_dk1()
-    with pytest.raises(NotImplementedError):
-        train_rl_arbitrage(ds, ds.price_eur_mwh, ds.price_eur_mwh)
-    with pytest.raises(NotImplementedError):
-        solve_lp_oracle(ds, make_weekly_episodes(ds, TEST_YEAR, TEST_YEAR))
+    te_eps = make_weekly_episodes(ds, TEST_YEAR, TEST_YEAR)
+    oracle_eur = solve_lp_oracle(ds, te_eps)
+    tou_eur = evaluate_rule_policy(ds, te_eps, rule_fixed_tou)["net_profit_eur"]
+    assert oracle_eur > tou_eur * 2.0
 
 
 def test_backend_api_contract_with_mock_fallback() -> None:
