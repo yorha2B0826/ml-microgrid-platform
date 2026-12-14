@@ -71,7 +71,11 @@ def run_stage(stage: str) -> None:
         save_report("dispatch", rl.report)
         save_model(
             "dispatch",
-            {"policies": rl.policies, "recommended_algorithm": rl.recommended_algorithm},
+            {
+                "policies": rl.policies,
+                "continuous_policies": rl.continuous_policies,
+                "recommended_algorithm": rl.recommended_algorithm,
+            },
         )
         print("[Stage rl] Saved artifacts/reports/dispatch.json and artifacts/models/dispatch.joblib")
 

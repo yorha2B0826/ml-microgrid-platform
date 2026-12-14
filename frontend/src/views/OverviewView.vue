@@ -100,7 +100,13 @@ const splitChart = computed(() => ({
     <div>
       <small>策略净收益 · 测试集（EUR）</small
       ><strong>{{ num(selectedStrategy?.test.net_profit_eur, 0) }}</strong
-      ><SourceBadge :mock="dispatch?.is_mock" real="真实回测" example="示例回测" /><LoadState
+      ><span class="kpi-meta"
+        ><SourceBadge :mock="dispatch?.is_mock" real="真实回测" example="示例回测" /><span
+          v-if="selectedStrategy"
+          >{{ pct(selectedStrategy.test.oracle_capture_ratio) }} Oracle ·
+          {{ dispatch?.recommended_algorithm }}</span
+        ></span
+      ><LoadState
         :error="dispatchError"
         :loading="dispatchLoading"
         @retry="reloadDispatch"

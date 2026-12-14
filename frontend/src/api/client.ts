@@ -101,11 +101,24 @@ export interface ForecastPoint {
 }
 export interface DispatchReport {
   is_mock?: boolean
+  bess_specs?: {
+    capacity_mwh: number
+    max_power_mw: number
+    one_way_efficiency: number
+    round_trip_efficiency: number
+    degradation_eur_mwh: number
+    episode_hours: number
+    n_states: number
+    continuous_feature_dim?: number
+    continuous_soc_grid_points?: number
+    actions: string[]
+  }
   recommended_algorithm: string
   recommended_gain_vs_fixed_tou_pct: number
   recommended_gain_vs_threshold_pct: number
   lp_oracle_upper_bound: { val_net_profit_eur: number; test_net_profit_eur: number }
   strategies: StrategyRow[]
+  fvi_learning_curve?: { iteration: number; val_net_profit_eur: number }[]
   sample_week_trajectory: TrajectoryPoint[]
 }
 export interface StrategyMetrics {

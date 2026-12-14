@@ -198,6 +198,36 @@ def test_fixed_policy_and_encoder(paths, monkeypatch):
         assert client.get("/api/dispatch").json()["is_mock"] is True
 
 
+class _DummyContinuousPolicy:
+    def act_from_six_inputs(self, *, soc_mwh, hour, price_now, roll_mean_24h, pred_mean_6h, pred_mean_24h):
+        return 0 if price_now < 0 else 1
+
+
+def test_continuous_policy_dispatch_contract(paths):
+    table = np.ones(service.rl_arbitrage.N_STATES, dtype=int)
+    joblib.dump(
+        {
+            "recommended_algorithm": "continuous_fixture",
+            "policies": {"tabular_fixture": table},
+            "continuous_policies": {"continuous_fixture": _DummyContinuousPolicy()},
+        },
+        paths[1] / "dispatch.joblib",
+    )
+    with TestClient(create_app(False)) as client:
+        res = client.post("/api/dispatch/simulate", json=SAMPLE)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["is_mock"] is False
+        assert body["algorithm"] == "continuous_fixture"
+        assert body["action_id"] == 0
+        assert body["power_mw"] == 0.5
+        assert 0 <= body["state_id"] < service.rl_arbitrage.N_STATES
+
+        res_tab = client.post("/api/dispatch/simulate", json={**SAMPLE, "algorithm": "tabular_fixture"})
+        assert res_tab.status_code == 200
+        assert res_tab.json()["action_id"] == 1
+
+
 @pytest.mark.parametrize("kind", ["bytes", "short", "action", "recommended"])
 def test_invalid_policy_is_not_mock(paths, kind):
     path = paths[1] / "dispatch.joblib"

@@ -338,8 +338,14 @@ def _load_policies():
         bundle = joblib.load(path)
         recommended = bundle["recommended_algorithm"]
         policies = bundle["policies"]
-        if not isinstance(recommended, str) or not isinstance(policies, dict) or recommended not in policies:
-            raise ValueError("recommended_algorithm 未对应 policies 策略键")
+        continuous_raw = bundle.get("continuous_policies", {})
+        if (
+            not isinstance(recommended, str)
+            or not isinstance(policies, dict)
+            or not isinstance(continuous_raw, dict)
+            or (recommended not in policies and recommended not in continuous_raw)
+        ):
+            raise ValueError("recommended_algorithm 未对应 policies 或 continuous_policies 策略键")
         checked = {}
         for name, table in policies.items():
             if (
@@ -359,7 +365,12 @@ def _load_policies():
             ):
                 raise ValueError(f"policies[{name!r}] 含非法动作 ID")
             checked[name] = tuple(map(int, actions))
-        return recommended, checked
+        checked_continuous = {}
+        for name, model in continuous_raw.items():
+            if not isinstance(name, str) or not name or not callable(getattr(model, "act_from_six_inputs", None)):
+                raise ValueError(f"continuous_policies[{name!r}] 缺少可调用推理接口")
+            checked_continuous[name] = model
+        return recommended, checked, checked_continuous
     except Exception:
         # 反序列化错误种类取决于包版本；只降级仿真接口。
         logger.exception("策略包 %s 无法使用", path.name)
@@ -410,9 +421,9 @@ class MicrogridService:
                 action_id = 1
             algo, state_id, is_mock = "Mock 价差启发式", -1, True
         else:
-            recommended, policies = self.rl_bundle
+            recommended, policies, continuous_policies = self.rl_bundle
             algo = recommended if req.algorithm is None else req.algorithm
-            if algo not in policies:
+            if algo not in policies and algo not in continuous_policies:
                 raise UnknownAlgorithm(f"不支持的策略算法: {algo}")
             try:
                 state = rl_arbitrage.encode_rl_state(
@@ -433,7 +444,28 @@ class MicrogridService:
                 logger.error("dispatch.joblib 共享状态编码失败：%s", exc)
                 raise DataUnavailable("共享状态编码器未就绪或与策略包不兼容。") from exc
             state_id, is_mock = int(state), False
-            action_id = policies[algo][state_id]
+            if algo in policies:
+                action_id = policies[algo][state_id]
+            else:
+                try:
+                    raw_action = continuous_policies[algo].act_from_six_inputs(
+                        soc_mwh=req.soc_mwh,
+                        hour=req.hour,
+                        price_now=req.price_now_eur_mwh,
+                        roll_mean_24h=req.roll_mean_24h_eur_mwh,
+                        pred_mean_6h=req.pred_mean_6h_eur_mwh,
+                        pred_mean_24h=req.pred_mean_24h_eur_mwh,
+                    )
+                    if (
+                        isinstance(raw_action, bool)
+                        or not isinstance(raw_action, Integral)
+                        or not 0 <= raw_action < len(ACTION_MW)
+                    ):
+                        raise ValueError("连续策略返回了非法动作 ID")
+                    action_id = int(raw_action)
+                except Exception as exc:
+                    logger.error("dispatch.joblib 连续策略推理失败：%s", exc)
+                    raise DataUnavailable("连续价值策略包推理失败。") from exc
         return {
             "is_mock": is_mock,
             "algorithm": algo,

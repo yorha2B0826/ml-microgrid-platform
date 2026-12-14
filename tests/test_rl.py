@@ -12,7 +12,11 @@ from microgrid.backtest.bess_env import (
 from microgrid.backtest.oracle import solve_lp_oracle
 from microgrid.config import REPORTS, TEST_YEAR
 from microgrid.data.opsd_loader import load_opsd_dk1
-from microgrid.models.rl_arbitrage import N_STATES, encode_rl_state
+from microgrid.models.rl_arbitrage import (
+    N_STATES,
+    act_from_marginal_values,
+    encode_rl_state,
+)
 
 
 def test_encode_rl_state_in_valid_range_and_distinguishes_regimes() -> None:
@@ -51,6 +55,20 @@ def test_lp_oracle_zero_on_flat_price_and_positive_on_spread() -> None:
         flat_ds.price_eur_mwh = orig_price
 
 
+def test_marginal_value_decision_respects_physics_and_boundaries() -> None:
+    socs = np.linspace(0.0, 2.0, 5)
+    dW = np.full(4, 30.0)
+    # 负电价远低于边际储能价值 -> 充电
+    assert act_from_marginal_values(1.0, -5.0, dW, socs, gamma=1.0) == 0
+    # 尖峰电价远高于边际储能价值 -> 放电
+    assert act_from_marginal_values(1.0, 60.0, dW, socs, gamma=1.0) == 2
+    # 死区平价（无法覆盖 90.25% 效率与退化）-> 静置
+    assert act_from_marginal_values(1.0, 30.0, dW, socs, gamma=1.0) == 1
+    # 满电时即使负电价也不再输出无效充电；空电时即使尖峰电价也不输出无效放电
+    assert act_from_marginal_values(2.0, -5.0, dW, socs, gamma=1.0) == 1
+    assert act_from_marginal_values(0.0, 60.0, dW, socs, gamma=1.0) == 1
+
+
 def test_dispatch_report_if_generated_beats_all_baselines() -> None:
     import json
 
@@ -64,8 +82,16 @@ def test_dispatch_report_if_generated_beats_all_baselines() -> None:
     th_test = by_name["均值阈值规则"]["test"]["net_profit_eur"]
     oracle_test = rep["lp_oracle_upper_bound"]["test_net_profit_eur"]
 
-    for algo in ("价值迭代 (VI)", "SARSA", "Q-learning"):
+    tabular_algos = ("价值迭代 (VI)", "SARSA", "Q-learning")
+    continuous_algos = ("拟合值迭代 (FVI)", "Dual-DP 价值近似")
+
+    for algo in (*tabular_algos, *continuous_algos):
         prof = by_name[algo]["test"]["net_profit_eur"]
         assert prof > tou_test * 1.35, f"{algo} 未大幅超越固定定时充放"
         assert prof > th_test * 1.65, f"{algo} 未大幅超越均值阈值规则"
         assert prof < oracle_test
+
+    best_tabular = max(by_name[a]["test"]["net_profit_eur"] for a in tabular_algos)
+    for algo in continuous_algos:
+        assert by_name[algo]["test"]["net_profit_eur"] > best_tabular
+        assert by_name[algo]["test"]["oracle_capture_ratio"] >= 0.65
